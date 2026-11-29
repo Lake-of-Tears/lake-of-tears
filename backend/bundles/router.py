@@ -242,6 +242,11 @@ def get_bundle(
             logger.warning("Drift detection error for bundle %s: %s", bundle.id, exc)
 
     res_map = bundle.resources_map or {}
+    try:
+        resources_detail = BundleStateService.resolve_resources(db, bundle)
+    except Exception as exc:  # never fail the detail view over name resolution
+        logger.warning("Resource name resolution error for bundle %s: %s", bundle.id, exc)
+        resources_detail = []
     total_res = sum(len(v) for k, v in res_map.items() if not k.startswith("created_"))
     cat_count = len(res_map.get("catalogs", []))
     tbl_count = len(res_map.get("tables", []))
@@ -261,6 +266,7 @@ def get_bundle(
         else "",
         commit_hash=bundle.git_commit_sha,
         resources_map=res_map,
+        resources_detail=resources_detail,
         resources_count=total_res,
         catalogs_count=cat_count,
         tables_count=tbl_count,

@@ -1160,3 +1160,45 @@ def test_deploy_same_bundle_to_second_target_is_rejected(
 
     # Redeploying the owning target still works
     assert client_admin.post(url, json={**body, "target": "dev"}).status_code == 201
+
+
+def test_bundle_detail_includes_resolved_resources(
+    client_admin: TestClient, test_setup: dict, db_session: Session
+):
+    """#577: detail returns names/ids in resources_detail; resources_map is untouched."""
+    ws = test_setup["workspace"]
+    deployed = _deploy_sample(client_admin, ws)
+
+    resp = client_admin.get(f"/api/bundles/{deployed['id']}?workspace_slug={ws.slug}")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["resources_map"] == deployed["resources_map"]
+    detail = data["resources_detail"]
+    assert detail, "resources_detail should be populated"
+    assert all(r["name"] and r["id"] for r in detail)
+    assert not any(r["missing"] for r in detail)
+    tables = [r for r in detail if r["kind"] == "table"]
+    assert len(tables) == len(deployed["resources_map"]["tables"])
+    assert all(r["name"].count(".") == 2 for r in tables)
+    assert all(r["table_id"] and r["schema_id"] and r["catalog_id"] for r in tables)
+    assert "created_catalogs" not in {r["kind"] for r in detail}
+
+
+def test_bundle_detail_marks_out_of_band_deleted_table_missing(
+    client_admin: TestClient, test_setup: dict, db_session: Session
+):
+    from models import CatalogTable
+
+    ws = test_setup["workspace"]
+    deployed = _deploy_sample(client_admin, ws)
+    gone_id = deployed["resources_map"]["tables"][0]
+    db_session.query(CatalogTable).filter(CatalogTable.id == uuid.UUID(gone_id)).delete()
+    db_session.commit()
+
+    resp = client_admin.get(f"/api/bundles/{deployed['id']}?workspace_slug={ws.slug}")
+    assert resp.status_code == 200
+    by_id = {r["id"]: r for r in resp.json()["resources_detail"] if r["kind"] == "table"}
+    assert by_id[gone_id]["missing"] is True
+    assert by_id[gone_id]["name"] == gone_id
+    assert sum(1 for r in by_id.values() if not r["missing"]) == len(by_id) - 1

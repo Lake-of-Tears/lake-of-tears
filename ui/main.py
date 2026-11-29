@@ -5073,6 +5073,40 @@ async def api_search_notebooks(request: Request, q: str = "", subpath: str = "")
     )
 
 
+def _catalog_url(catalog_id, schema_id=None, table_id=None) -> str:
+    """Catalog Explorer deep link, shared by workspace search/manifest and bundle detail."""
+    url = f"/catalog?catalog_id={catalog_id}"
+    if schema_id:
+        url += f"&schema_id={schema_id}"
+        if table_id:
+            url += f"&table_id={table_id}"
+    return url
+
+
+def _pipeline_url(dag_id) -> str:
+    return f"/pipelines?open={urllib.parse.quote(str(dag_id))}"
+
+
+def _dashboard_url(dashboard_id) -> str:
+    return f"/dashboards/{urllib.parse.quote(str(dashboard_id))}"
+
+
+def _bundle_resource_url(res: dict) -> str | None:
+    """Deep link for a bundle ``resources_detail`` entry; None when missing or not linkable."""
+    if res.get("missing"):
+        return None
+    kind = res.get("kind")
+    if kind in ("catalog", "schema", "table", "vector_index"):
+        if not res.get("catalog_id"):
+            return None
+        return _catalog_url(res["catalog_id"], res.get("schema_id"), res.get("table_id"))
+    if kind == "pipeline":
+        return _pipeline_url(res["id"])
+    if kind == "dashboard":
+        return _dashboard_url(res["id"])
+    return None  # artifacts: the Storage page has no path deep link
+
+
 @app.get("/workspace/manifest")
 @app.get("/api/workspace/manifest")
 async def api_workspace_manifest(request: Request):
@@ -5237,7 +5271,7 @@ async def api_workspace_manifest(request: Request):
                 "category": "Catalog",
                 "title": cat_name,
                 "subtitle": cat_desc,
-                "url": f"/catalog?catalog_id={cat_id}",
+                "url": _catalog_url(cat_id),
                 "type": "catalog",
                 "catalog_id": str(cat_id),
                 "path": cat_slug or cat_name,
@@ -5257,7 +5291,7 @@ async def api_workspace_manifest(request: Request):
                     "category": "Schemas",
                     "title": sch_name or sch_slug,
                     "subtitle": f"Schema in {cat_name} • {tier_label}{table_count_label}",
-                    "url": f"/catalog?catalog_id={cat_id}&schema_id={sch_id}",
+                    "url": _catalog_url(cat_id, sch_id),
                     "type": "schema",
                     "catalog_id": str(cat_id),
                     "schema_id": str(sch_id),
@@ -5289,7 +5323,7 @@ async def api_workspace_manifest(request: Request):
                         "category": "Tables",
                         "title": tbl_name or sql_tbl,
                         "subtitle": sub,
-                        "url": f"/catalog?catalog_id={cat_id}&schema_id={sch_id}&table_id={tbl_id}",
+                        "url": _catalog_url(cat_id, sch_id, tbl_id),
                         "type": "table",
                         "catalog_id": str(cat_id),
                         "schema_id": str(sch_id),
@@ -5386,7 +5420,7 @@ async def api_workspace_manifest(request: Request):
                 "category": "Pipelines",
                 "title": pipe_name,
                 "subtitle": pipe_desc,
-                "url": f"/pipelines?open={urllib.parse.quote(dag_id)}",
+                "url": _pipeline_url(dag_id),
                 "type": "pipeline",
                 "dag_id": dag_id,
                 "path": dag_id,
@@ -5581,7 +5615,7 @@ async def api_workspace_search(request: Request, q: str = ""):
                         "category": "Catalog",
                         "title": cat_name,
                         "subtitle": cat_desc,
-                        "url": f"/catalog?catalog_id={cat_id}",
+                        "url": _catalog_url(cat_id),
                         "type": "catalog",
                         "catalog_id": str(cat_id),
                         "path": cat_name,
@@ -5614,7 +5648,7 @@ async def api_workspace_search(request: Request, q: str = ""):
                             "category": "Schemas",
                             "title": sch_name or sch_slug,
                             "subtitle": f"Schema in {cat_name} • {tier_label}{table_count_label}",
-                            "url": f"/catalog?catalog_id={cat_id}&schema_id={sch_id}",
+                            "url": _catalog_url(cat_id, sch_id),
                             "type": "schema",
                             "catalog_id": str(cat_id),
                             "schema_id": str(sch_id),
@@ -5670,7 +5704,7 @@ async def api_workspace_search(request: Request, q: str = ""):
                                 "category": "Tables",
                                 "title": tbl_name or sql_tbl,
                                 "subtitle": sub,
-                                "url": f"/catalog?catalog_id={cat_id}&schema_id={sch_id}&table_id={tbl_id}",
+                                "url": _catalog_url(cat_id, sch_id, tbl_id),
                                 "type": "table",
                                 "catalog_id": str(cat_id),
                                 "schema_id": str(sch_id),
@@ -5839,7 +5873,7 @@ async def api_workspace_search(request: Request, q: str = ""):
                     "category": "Pipelines",
                     "title": pipe_name,
                     "subtitle": pipe_desc,
-                    "url": f"/pipelines?open={urllib.parse.quote(dag_id)}",
+                    "url": _pipeline_url(dag_id),
                     "type": "pipeline",
                     "dag_id": dag_id,
                     "path": dag_id,
@@ -7968,6 +8002,15 @@ async def api_bundles_detail(request: Request, bundle_id: str):
                 f"{BACKEND_URL}/api/bundles/{bundle_id}?include_drift={include_drift}",
                 headers=_build_backend_headers(token or "", ws_id, ws_slug),
             )
+        if resp.status_code == 200:
+            try:
+                data = json.loads(resp.content)
+                if isinstance(data, dict):
+                    for res in data.get("resources_detail") or []:
+                        res["url"] = _bundle_resource_url(res)
+                    return JSONResponse(data)
+            except (ValueError, TypeError, AttributeError):
+                pass
         return Response(
             content=resp.content,
             status_code=resp.status_code,

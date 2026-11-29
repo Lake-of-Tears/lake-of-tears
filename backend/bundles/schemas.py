@@ -417,6 +417,24 @@ class BundleListResponse(BaseModel):
     total: int = 0
 
 
+class BundleResourceDetail(BaseModel):
+    """A tracked bundle resource resolved to a display name (#577).
+
+    URLs are intentionally absent: route knowledge lives in the UI service, which adds a
+    ``url`` per entry from the parent ids below.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str  # catalog | schema | table | vector_index | pipeline | dashboard | artifact
+    id: str
+    name: str
+    missing: bool = False
+    catalog_id: str | None = None
+    schema_id: str | None = None
+    table_id: str | None = None
+
+
 class BundleDetailResponse(BaseModel):
     """Full detail view of a deployed workspace bundle."""
 
@@ -432,6 +450,7 @@ class BundleDetailResponse(BaseModel):
     manifest_raw: str
     commit_hash: str | None = None
     resources_map: dict[str, list[Any]] = Field(default_factory=dict)
+    resources_detail: list[BundleResourceDetail] = Field(default_factory=list)
     resources_count: int = 0
     catalogs_count: int = 0
     tables_count: int = 0

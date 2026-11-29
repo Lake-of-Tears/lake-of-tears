@@ -436,3 +436,150 @@ def test_workspace_cascade_deletion(
 
     # Bundle record should be cascade deleted
     assert BundleStateService.get_bundle_by_id(db_session, bundle_id) is None
+
+
+# ── #577: resource name resolution ───────────────────────────────────────────
+
+
+def _seed_named_resources(db_session: Session, ws: Workspace):
+    cat = Catalog(id=uuid.uuid4(), owner_workspace_id=ws.id, name="sales", slug="sales-577")
+    db_session.add(cat)
+    db_session.flush()
+    sch = CatalogSchema(id=uuid.uuid4(), catalog_id=cat.id, name="gold", slug="gold")
+    db_session.add(sch)
+    db_session.flush()
+    tbl = CatalogTable(
+        id=uuid.uuid4(),
+        schema_id=sch.id,
+        name="orders",
+        slug="orders",
+        vector_index={"index_name": "orders_idx"},
+    )
+    dash = WorkspaceDashboard(
+        id=uuid.uuid4(), workspace_id=ws.id, title="Revenue", slug="revenue", layout_config=[]
+    )
+    pipe = PipelineMetadata(
+        id=uuid.uuid4(), workspace_id=ws.id, dag_id="sales_etl", display_label="Sales ETL"
+    )
+    db_session.add_all([tbl, dash, pipe])
+    db_session.commit()
+    return cat, sch, tbl, dash, pipe
+
+
+def _by_kind(detail):
+    out: dict[str, list[dict]] = {}
+    for r in detail:
+        out.setdefault(r["kind"], []).append(r)
+    return out
+
+
+def test_resolve_resources_names_and_ids(
+    db_session: Session, test_workspace: Workspace, sample_spec: BundleSpec
+):
+    cat, sch, tbl, dash, pipe = _seed_named_resources(db_session, test_workspace)
+    bundle = BundleStateService.register_or_update_bundle(
+        db=db_session,
+        workspace_id=test_workspace.id,
+        bundle_spec=sample_spec,
+        target="dev",
+        resources_map={
+            "catalogs": [str(cat.id)],
+            "schemas": [str(sch.id)],
+            "tables": [str(tbl.id)],
+            "vector_indexes": ["orders_idx"],
+            "pipelines": ["sales_etl"],
+            "dashboards": [str(dash.id)],
+            "artifacts": ["workspaces/x/code/job.py"],
+            "created_catalogs": [str(cat.id)],
+            "created_schemas": [str(sch.id)],
+        },
+        status="deployed",
+    )
+    db_session.commit()
+
+    detail = BundleStateService.resolve_resources(db_session, bundle)
+    kinds = _by_kind(detail)
+
+    assert kinds["catalog"][0]["name"] == "sales"
+    assert kinds["schema"][0]["name"] == "sales.gold"
+    assert kinds["table"][0]["name"] == "sales.gold.orders"
+    assert kinds["table"][0]["table_id"] == str(tbl.id)
+    assert kinds["table"][0]["schema_id"] == str(sch.id)
+    assert kinds["table"][0]["catalog_id"] == str(cat.id)
+    assert kinds["dashboard"][0]["name"] == "Revenue"
+    assert kinds["pipeline"][0]["name"] == "sales_etl"
+    assert kinds["vector_index"][0]["table_id"] == str(tbl.id)
+    assert kinds["artifact"][0]["name"] == "workspaces/x/code/job.py"
+    assert not any(r["missing"] for r in detail)
+    # internal created_* bookkeeping never surfaces
+    assert set(kinds) == {
+        "catalog",
+        "schema",
+        "table",
+        "vector_index",
+        "pipeline",
+        "dashboard",
+        "artifact",
+    }
+
+
+def test_resolve_resources_flags_deleted_out_of_band(
+    db_session: Session, test_workspace: Workspace, sample_spec: BundleSpec
+):
+    cat, sch, tbl, dash, pipe = _seed_named_resources(db_session, test_workspace)
+    ghost_tbl = str(uuid.uuid4())
+    bundle = BundleStateService.register_or_update_bundle(
+        db=db_session,
+        workspace_id=test_workspace.id,
+        bundle_spec=sample_spec,
+        target="dev",
+        resources_map={
+            "tables": [str(tbl.id), ghost_tbl],
+            "dashboards": [str(dash.id)],
+            "pipelines": ["gone_dag"],
+        },
+        status="deployed",
+    )
+    db_session.delete(dash)
+    db_session.commit()
+
+    kinds = _by_kind(BundleStateService.resolve_resources(db_session, bundle))
+    live, ghost = kinds["table"]
+    assert live["missing"] is False
+    assert ghost["missing"] is True and ghost["name"] == ghost_tbl
+    assert ghost["table_id"] is None
+    assert kinds["dashboard"][0]["missing"] is True
+    assert kinds["dashboard"][0]["name"] == str(dash.id)
+    assert kinds["pipeline"][0]["missing"] is True
+
+
+def test_resolve_resources_is_workspace_scoped(
+    db_session: Session, test_workspace: Workspace, sample_spec: BundleSpec
+):
+    """A stale id pointing at another workspace's object must not leak its name."""
+    other_ws = Workspace(
+        id=uuid.uuid4(), name="Other", slug=f"other-{uuid.uuid4().hex[:6]}", status="active"
+    )
+    db_session.add(other_ws)
+    db_session.flush()
+    cat, sch, tbl, dash, pipe = _seed_named_resources(db_session, other_ws)
+    bundle = BundleStateService.register_or_update_bundle(
+        db=db_session,
+        workspace_id=test_workspace.id,
+        bundle_spec=sample_spec,
+        target="dev",
+        resources_map={
+            "catalogs": [str(cat.id)],
+            "tables": [str(tbl.id)],
+            "dashboards": [str(dash.id)],
+            "pipelines": ["sales_etl"],
+        },
+        status="deployed",
+    )
+    db_session.commit()
+
+    detail = BundleStateService.resolve_resources(db_session, bundle)
+    assert detail and all(r["missing"] for r in detail)
+    assert not any(
+        "sales" in r["name"] or r["name"] == "Revenue" for r in detail if r["kind"] != "pipeline"
+    )

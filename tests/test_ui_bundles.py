@@ -341,3 +341,74 @@ def test_bundles_list_view_toggle_and_persistence():
     assert "viewMode === 'list'" in html and "viewMode === 'grid'" in html
     assert "setViewMode" in js
     assert "lot.bundles.viewMode" in js
+
+
+# ── #577: resource names + deep links ────────────────────────────────────────
+
+
+def test_bundle_resource_url_builder():
+    from ui.main import _bundle_resource_url
+
+    cat, sch, tbl = "c-1", "s-1", "t-1"
+    assert _bundle_resource_url({"kind": "catalog", "id": cat, "catalog_id": cat}) == (
+        "/catalog?catalog_id=c-1"
+    )
+    assert _bundle_resource_url(
+        {"kind": "schema", "id": sch, "catalog_id": cat, "schema_id": sch}
+    ) == ("/catalog?catalog_id=c-1&schema_id=s-1")
+    table = {"kind": "table", "id": tbl, "catalog_id": cat, "schema_id": sch, "table_id": tbl}
+    assert _bundle_resource_url(table) == "/catalog?catalog_id=c-1&schema_id=s-1&table_id=t-1"
+    assert _bundle_resource_url({**table, "kind": "vector_index"}) == _bundle_resource_url(table)
+    assert _bundle_resource_url({"kind": "pipeline", "id": "my dag"}) == "/pipelines?open=my%20dag"
+    assert _bundle_resource_url({"kind": "dashboard", "id": "d-1"}) == "/dashboards/d-1"
+    # missing resources and artifacts are not linkable
+    assert _bundle_resource_url({**table, "missing": True}) is None
+    assert _bundle_resource_url({"kind": "artifact", "id": "a/b.py"}) is None
+    assert _bundle_resource_url({"kind": "table", "id": tbl, "catalog_id": None}) is None
+
+
+def test_api_bundles_detail_proxy_adds_resource_urls(auth_client, mock_workspaces):
+    import json as _json
+
+    bundle_id = str(uuid.uuid4())
+    payload = {
+        "id": bundle_id,
+        "resources_map": {"pipelines": ["etl"]},
+        "resources_detail": [
+            {"kind": "pipeline", "id": "etl", "name": "etl", "missing": False},
+            {"kind": "dashboard", "id": "gone", "name": "gone", "missing": True},
+        ],
+    }
+    mock_resp = mock.MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.content = _json.dumps(payload).encode()
+    mock_resp.json.return_value = payload
+    mock_client = mock.MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.get.return_value = mock_resp
+
+    with (
+        mock.patch("ui.main._fetch_workspaces", return_value=mock_workspaces),
+        mock.patch("ui.main.httpx.Client", return_value=mock_client),
+    ):
+        resp = auth_client.get(f"/api/bundles/{bundle_id}")
+    assert resp.status_code == 200
+    detail = resp.json()["resources_detail"]
+    assert detail[0]["url"] == "/pipelines?open=etl"
+    assert detail[1]["url"] is None
+    assert resp.json()["resources_map"] == payload["resources_map"]
+
+
+def test_bundles_template_renders_names_links_and_hides_created_keys():
+    html = (repo_root / "ui" / "templates" / "bundles.html").read_text(encoding="utf-8")
+    js = (repo_root / "ui" / "static" / "js" / "controllers" / "bundles.js").read_text(
+        encoding="utf-8"
+    )
+    assert "resourceGroups" in html and "resourcesOfKind('table')" in html
+    assert ':href="r.url || null"' in html and ':title="r.id"' in html
+    assert "missing" in html
+    # id is shown beside the name (Resources tab + 4 topology tiers), not only on hover
+    assert html.count('x-text="r.id"') >= 5
+    # legacy fallback must skip created_* bookkeeping keys
+    assert "visibleResourceMap" in html
+    assert "startsWith('created_')" in js
