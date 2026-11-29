@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 try:
@@ -320,3 +320,184 @@ class BundleStateService:
             "current_status": bundle.status,
             "checked_at": datetime.now(UTC).isoformat(),
         }
+
+    @staticmethod
+    def resolve_resources(db: Session, bundle: WorkspaceBundle) -> list[dict[str, Any]]:
+        """Resolve tracked resource ids to display names for the bundle detail view (#577).
+
+        Uses one batched query per resource kind. Resources whose row no longer exists are
+        returned with ``missing=True`` and the raw id as ``name``. Internal ``created_*``
+        bookkeeping keys are never emitted. Lookups are workspace-scoped, so a stale id that
+        points at another workspace's object resolves as missing instead of leaking its name.
+        """
+        res_map = bundle.resources_map or {}
+        ws_id = bundle.workspace_id
+
+        def _ids(key: str) -> list[str]:
+            return [str(v) for v in (res_map.get(key) or []) if v not in (None, "")]
+
+        def _uuid(val: str) -> uuid.UUID | None:
+            try:
+                return uuid.UUID(val)
+            except ValueError:
+                return None
+
+        out: list[dict[str, Any]] = []
+
+        # Catalogs (match by id; legacy name entries fall back to name)
+        cats_by_key: dict[str, Catalog] = {}
+        cat_ids = _ids("catalogs")
+        if cat_ids:
+            uuids = [u for u in map(_uuid, cat_ids) if u]
+            names = [c for c in cat_ids if not _uuid(c)]
+            clauses = []
+            if uuids:
+                clauses.append(Catalog.id.in_(uuids))
+            if names:
+                clauses.append(Catalog.name.in_(names))
+            for cat in db.scalars(
+                select(Catalog).where(Catalog.owner_workspace_id == ws_id, or_(*clauses))
+            ):
+                cats_by_key[str(cat.id)] = cat
+                cats_by_key[cat.name] = cat
+        for cid in cat_ids:
+            cat = cats_by_key.get(cid)
+            out.append(
+                {
+                    "kind": "catalog",
+                    "id": cid,
+                    "name": cat.name if cat else cid,
+                    "missing": cat is None,
+                    "catalog_id": str(cat.id) if cat else None,
+                }
+            )
+
+        # Schemas and tables, joined up to the owning catalog (workspace-scoped)
+        sch_ids = _ids("schemas")
+        sch_rows: dict[str, tuple[CatalogSchema, Catalog]] = {}
+        sch_uuids = [u for u in map(_uuid, sch_ids) if u]
+        if sch_uuids:
+            for sch, cat in db.execute(
+                select(CatalogSchema, Catalog)
+                .join(Catalog, Catalog.id == CatalogSchema.catalog_id)
+                .where(CatalogSchema.id.in_(sch_uuids), Catalog.owner_workspace_id == ws_id)
+            ):
+                sch_rows[str(sch.id)] = (sch, cat)
+        for sid in sch_ids:
+            row = sch_rows.get(sid)
+            out.append(
+                {
+                    "kind": "schema",
+                    "id": sid,
+                    "name": f"{row[1].name}.{row[0].name}" if row else sid,
+                    "missing": row is None,
+                    "catalog_id": str(row[1].id) if row else None,
+                    "schema_id": str(row[0].id) if row else None,
+                }
+            )
+
+        tbl_ids = _ids("tables")
+        tbl_rows: dict[str, tuple[CatalogTable, CatalogSchema, Catalog]] = {}
+        tbl_uuids = [u for u in map(_uuid, tbl_ids) if u]
+        if tbl_uuids:
+            for tbl, sch, cat in db.execute(
+                select(CatalogTable, CatalogSchema, Catalog)
+                .join(CatalogSchema, CatalogSchema.id == CatalogTable.schema_id)
+                .join(Catalog, Catalog.id == CatalogSchema.catalog_id)
+                .where(CatalogTable.id.in_(tbl_uuids), Catalog.owner_workspace_id == ws_id)
+            ):
+                tbl_rows[str(tbl.id)] = (tbl, sch, cat)
+        for tid in tbl_ids:
+            row = tbl_rows.get(tid)
+            out.append(
+                {
+                    "kind": "table",
+                    "id": tid,
+                    "name": f"{row[2].name}.{row[1].name}.{row[0].name}" if row else tid,
+                    "missing": row is None,
+                    "catalog_id": str(row[2].id) if row else None,
+                    "schema_id": str(row[1].id) if row else None,
+                    "table_id": str(row[0].id) if row else None,
+                }
+            )
+
+        # Vector indexes are stored by index name; link them to the owning table
+        vec_names = _ids("vector_indexes")
+        vec_owner: dict[str, tuple[CatalogTable, CatalogSchema, Catalog]] = {}
+        if vec_names and tbl_rows:
+            for tbl, sch, cat in tbl_rows.values():
+                idx = (tbl.vector_index or {}).get("index_name")
+                if idx:
+                    vec_owner[str(idx)] = (tbl, sch, cat)
+        for vname in vec_names:
+            row = vec_owner.get(vname)
+            out.append(
+                {
+                    "kind": "vector_index",
+                    "id": vname,
+                    "name": vname,
+                    "missing": row is None,
+                    "catalog_id": str(row[2].id) if row else None,
+                    "schema_id": str(row[1].id) if row else None,
+                    "table_id": str(row[0].id) if row else None,
+                }
+            )
+
+        # Pipelines: tracked as DAG ids (UUID/label entries from older records also resolve)
+        pipe_ids = _ids("pipelines")
+        pipes: dict[str, PipelineMetadata] = {}
+        if pipe_ids:
+            clauses = [
+                PipelineMetadata.dag_id.in_(pipe_ids),
+                PipelineMetadata.display_label.in_(pipe_ids),
+            ]
+            pipe_uuids = [u for u in map(_uuid, pipe_ids) if u]
+            if pipe_uuids:
+                clauses.append(PipelineMetadata.id.in_(pipe_uuids))
+            for pipe in db.scalars(
+                select(PipelineMetadata).where(
+                    PipelineMetadata.workspace_id == ws_id, or_(*clauses)
+                )
+            ):
+                for key in (pipe.dag_id, pipe.display_label, str(pipe.id)):
+                    if key:
+                        pipes.setdefault(key, pipe)
+        for pid in pipe_ids:
+            pipe = pipes.get(pid)
+            out.append(
+                {
+                    "kind": "pipeline",
+                    "id": pipe.dag_id if pipe else pid,
+                    "name": pipe.dag_id if pipe else pid,
+                    "missing": pipe is None,
+                }
+            )
+
+        # Dashboards
+        dash_ids = _ids("dashboards")
+        dashes: dict[str, WorkspaceDashboard] = {}
+        dash_uuids = [u for u in map(_uuid, dash_ids) if u]
+        if dash_uuids:
+            for dash in db.scalars(
+                select(WorkspaceDashboard).where(
+                    WorkspaceDashboard.workspace_id == ws_id,
+                    WorkspaceDashboard.id.in_(dash_uuids),
+                )
+            ):
+                dashes[str(dash.id)] = dash
+        for did in dash_ids:
+            dash = dashes.get(did)
+            out.append(
+                {
+                    "kind": "dashboard",
+                    "id": did,
+                    "name": dash.title if dash else did,
+                    "missing": dash is None,
+                }
+            )
+
+        # Artifacts are storage paths; there is no row to verify
+        for path in _ids("artifacts"):
+            out.append({"kind": "artifact", "id": path, "name": path, "missing": False})
+
+        return out

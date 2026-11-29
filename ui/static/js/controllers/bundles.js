@@ -180,6 +180,37 @@ document.addEventListener('alpine:init', () => {
       return match || null;
     },
 
+    // ── Resolved resources (#577) ──────────────────────────────────────────────
+    // `resources_detail` carries display names, missing flags and deep-link urls.
+    // Absent on older backends / failed resolution; callers fall back to resources_map.
+
+    get hasResourceDetail() {
+      return Array.isArray(this.selectedBundle?.resources_detail) && this.selectedBundle.resources_detail.length > 0;
+    },
+
+    resourcesOfKind(kind) {
+      return (this.selectedBundle?.resources_detail || []).filter(r => r.kind === kind);
+    },
+
+    get resourceGroups() {
+      const labels = {
+        catalog: 'Catalogs', schema: 'Schemas', table: 'Tables', vector_index: 'Vector indexes',
+        pipeline: 'Pipelines', dashboard: 'Dashboards', artifact: 'Artifacts'
+      };
+      return Object.keys(labels)
+        .map(kind => ({ kind, label: labels[kind], items: this.resourcesOfKind(kind) }))
+        .filter(g => g.items.length > 0);
+    },
+
+    // Keys shown in the legacy (fallback) Resources tab: hide internal created_* bookkeeping
+    get visibleResourceMap() {
+      const out = {};
+      for (const [k, v] of Object.entries(this.selectedBundle?.resources_map || {})) {
+        if (!k.startsWith('created_')) out[k] = v;
+      }
+      return out;
+    },
+
     get filteredBundles() {
       return this.bundles.filter(b => {
         // Target filter
