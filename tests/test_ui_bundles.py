@@ -407,6 +407,7 @@ def test_bundles_template_renders_names_links_and_hides_created_keys():
     assert "resourceGroups" in html and "resourcesOfKind('table')" in html
     assert ':href="r.url || null"' in html and ':title="r.id"' in html
     assert "missing" in html
+    assert 'x-text="r.id"' in html
     # legacy fallback must skip created_* bookkeeping keys
     assert "visibleResourceMap" in html
     assert "startsWith('created_')" in js

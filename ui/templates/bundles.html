@@ -549,7 +549,10 @@
                       :class="r.missing ? 'opacity-60 cursor-default' : (r.url ? 'hover:border-purple-500/40 cursor-pointer' : 'cursor-default')"
                       class="flex items-center justify-between bg-gray-900/60 p-2.5 rounded-lg border border-white/[0.04] text-xs"
                     >
-                      <span class="font-semibold text-gray-200" :class="r.missing ? 'line-through' : ''" x-text="r.name"></span>
+                      <span class="min-w-0">
+                        <span class="block font-semibold text-gray-200" :class="r.missing ? 'line-through' : ''" x-text="r.name"></span>
+                        <span class="block text-[10px] font-mono text-gray-500 break-all" x-text="r.id"></span>
+                      </span>
                       <span x-show="r.missing" class="text-[10px] font-mono text-red-300 bg-red-500/10 border border-red-500/20 px-1.5 py-0.5 rounded">missing</span>
                       <svg x-show="r.url" class="w-3 h-3 text-gray-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
                     </a>
@@ -640,6 +643,7 @@
                     <a :href="r.url || null" :title="r.id" :class="[r.missing ? 'opacity-60' : '', r.url ? 'hover:border-purple-400 cursor-pointer' : '']" class="block px-3 py-2 rounded-lg bg-purple-950/40 border border-purple-500/30 text-xs font-medium text-purple-200 text-center shadow-xs">
                       <div class="text-[9px] uppercase text-purple-400" x-text="r.kind === 'schema' ? 'Schema' : 'Catalog'"></div>
                       <span :class="r.missing ? 'line-through' : ''" x-text="r.name"></span>
+                      <div class="text-[9px] font-mono opacity-60 break-all" x-text="r.id"></div>
                       <div x-show="r.missing" class="text-[9px] uppercase text-red-300">missing</div>
                     </a>
                   </template>
@@ -665,6 +669,7 @@
                     <a :href="r.url || null" :title="r.id" :class="[r.missing ? 'opacity-60' : '', r.url ? 'hover:border-blue-400 cursor-pointer' : '']" class="block px-3 py-2 rounded-lg bg-blue-950/40 border border-blue-500/30 text-xs font-medium text-blue-200 text-center shadow-xs">
                       <div class="text-[9px] uppercase text-blue-400" x-text="r.kind === 'vector_index' ? 'Vector index' : 'Table'"></div>
                       <span :class="r.missing ? 'line-through' : ''" x-text="r.name"></span>
+                      <div class="text-[9px] font-mono opacity-60 break-all" x-text="r.id"></div>
                       <div x-show="r.missing" class="text-[9px] uppercase text-red-300">missing</div>
                     </a>
                   </template>
@@ -686,6 +691,7 @@
                     <a :href="r.url || null" :title="r.id" :class="[r.missing ? 'opacity-60' : '', r.url ? 'hover:border-emerald-400 cursor-pointer' : '']" class="block px-3 py-2 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-xs font-medium text-emerald-200 text-center shadow-xs">
                       <div class="text-[9px] uppercase text-emerald-400">Pipeline</div>
                       <span :class="r.missing ? 'line-through' : ''" x-text="r.name"></span>
+                      <div class="text-[9px] font-mono opacity-60 break-all" x-text="r.id"></div>
                       <div x-show="r.missing" class="text-[9px] uppercase text-red-300">missing</div>
                     </a>
                   </template>
@@ -707,6 +713,7 @@
                     <a :href="r.url || null" :title="r.id" :class="[r.missing ? 'opacity-60' : '', r.url ? 'hover:border-amber-400 cursor-pointer' : '']" class="block px-3 py-2 rounded-lg bg-amber-950/40 border border-amber-500/30 text-xs font-medium text-amber-200 text-center shadow-xs">
                       <div class="text-[9px] uppercase text-amber-400">Dashboard</div>
                       <span :class="r.missing ? 'line-through' : ''" x-text="r.name"></span>
+                      <div class="text-[9px] font-mono opacity-60 break-all" x-text="r.id"></div>
                       <div x-show="r.missing" class="text-[9px] uppercase text-red-300">missing</div>
                     </a>
                   </template>
