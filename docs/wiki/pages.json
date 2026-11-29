@@ -54,6 +54,11 @@
       "slug": "lake-asset-bundles",
       "title": "Lake Asset Bundles",
       "file": "Lake-Asset-Bundles.md"
+    },
+    {
+      "slug": "table-maintenance-and-compaction",
+      "title": "Table Maintenance and Compaction",
+      "file": "Table-Maintenance-and-Compaction.md"
     }
   ]
 }
