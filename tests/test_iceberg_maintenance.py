@@ -142,3 +142,31 @@ def test_vacuum_snapshot_expiration_and_orphan_cleanup(env):
     assert reloaded.current_snapshot().snapshot_id == s3
     assert reloaded.scan().to_arrow().num_rows == 15
     db.close()
+
+
+def test_internal_endpoints_serve_the_nightly_maintenance_dag(env):
+    """The internal list/run endpoints return exactly what iceberg_maintenance_dag consumes (#590)."""
+    import auth
+
+    rest = env["rest"](env["writer"])
+    table = rest.create_table(("main_lake", "bronze", "dag_tbl"), _batch(0, 1).schema)
+    for i in range(3):
+        table.append(_batch(i * 10, 10))
+
+    headers = {"X-Internal-Secret": auth.SECRET_KEY}
+    assert client.get("/api/internal/iceberg/maintenance/tables").status_code == 403
+
+    listing = client.get("/api/internal/iceberg/maintenance/tables", headers=headers).json()
+    entry = next(t for t in listing["tables"] if t["table"] == "dag_tbl")
+    assert {"table_id", "schema", "catalog", "workspace", "enabled"} <= set(entry)
+
+    dry = client.post(
+        f"/api/internal/iceberg/maintenance/tables/{entry['table_id']}/run",
+        headers=headers,
+        json={"dry_run": True},
+    )
+    assert dry.status_code == 200
+    report = dry.json()
+    assert report["dry_run"] is True
+    assert {"compact", "expire_snapshots", "remove_orphan_files"} <= set(report["steps"])
+    assert table.scan().to_arrow().num_rows == 30  # dry run leaves data untouched
