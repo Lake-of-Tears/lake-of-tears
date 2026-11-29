@@ -105,6 +105,7 @@ def test_write_to_storage_catalog_workspace_scoping():
             catalog="production",
             schema="revenue",
             table="stripe_charges",
+            format="parquet",
         )
         assert (
             path
