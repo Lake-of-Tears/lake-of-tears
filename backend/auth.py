@@ -57,6 +57,41 @@ def is_pat_user(user: Any) -> bool:
     )
 
 
+# Privilege ranking used to cap a caller's role to the role granted to their PAT. Unknown roles
+# rank as read-only (fail closed), but every real workspace role must be listed so a PAT can
+# never be ranked *above* a role it should cap (issue #587: "owner" was missing).
+_ROLE_RANK: dict[str, int] = {
+    "viewer": 1,
+    "read": 1,
+    "write": 2,
+    "admin": 3,
+    "owner": 3,
+    "superadmin": 4,
+}
+
+# Workspace roles that may run state-changing SQL (DDL/DML/COPY TO).
+SQL_WRITE_ROLES: tuple[str, ...] = ("write", "admin", "owner")
+
+
+def can_run_write_sql(user: Any, role: str, workspace: Any) -> bool:
+    """Single authorization decision for state-changing SQL (DDL/DML/COPY ... TO).
+
+    A PAT can never exceed the role granted to it on this workspace, nor run writes without a
+    ``write``/``admin`` scope, regardless of the owning user's own role. A platform superadmin
+    authenticating with a PAT is only treated as superadmin when the token carries ``admin``.
+    """
+    if is_pat_user(user):
+        access = getattr(user, "_pat_workspace_access", None) or {}
+        scopes = getattr(user, "_pat_scopes", None) or []
+        if access.get(str(workspace.id), "read") not in ("write", "admin"):
+            return False
+        if "write" not in scopes and "admin" not in scopes:
+            return False
+    if is_effective_superadmin(user):
+        return True
+    return role in SQL_WRITE_ROLES
+
+
 def is_task_token_user(user: Any) -> bool:
     """Return True if caller authenticated with a bundle pipeline task token (LOT_TASK_TOKEN)."""
     return getattr(user, "_is_task_token", False) is True
@@ -1176,8 +1211,7 @@ def get_workspace_context(
     pat_scopes = getattr(current_user, "_pat_scopes", None) or []
     if is_pat_user(current_user) and pat_access:
         pat_ws_role = pat_access.get(str(ws.id), "read")
-        role_map = {"read": 1, "write": 2, "admin": 3, "superadmin": 4}
-        if role_map.get(pat_ws_role, 1) < role_map.get(role, 1):
+        if _ROLE_RANK.get(pat_ws_role, 1) < _ROLE_RANK.get(role, 1):
             role = pat_ws_role
 
     if require_write and (

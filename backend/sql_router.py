@@ -25,7 +25,12 @@ from typing import Any
 import ai_service
 import duckdb
 import sqlglot
-from auth import get_ai_workspace_and_role, get_current_user
+from auth import (
+    can_run_write_sql,
+    get_ai_workspace_and_role,
+    get_current_user,
+    is_effective_superadmin,
+)
 from database import SessionLocal, get_db
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, status
 from models import Catalog, CatalogSchema, CatalogTable, User, Workspace
@@ -293,13 +298,96 @@ def _extract_ddl_dml_target(
     return None, None, None
 
 
+_LEGACY_CATALOG_PLACEHOLDERS = frozenset({"", "main", "default"})
+_DDL_OPERATIONS = frozenset({"CREATE", "INSERT", "UPDATE", "DELETE", "ALTER", "DROP"})
+
+
+def _extract_target_catalog_name(sql: str) -> str | None:
+    """Return the catalog part of the DDL/DML target in a 3-part name (``cat.schema.table``)."""
+    try:
+        statements = sqlglot.parse(sql, read="duckdb")
+    except Exception:
+        return None
+    for stmt in statements:
+        if isinstance(
+            stmt, exp.Create | exp.Insert | exp.Update | exp.Delete | exp.Alter | exp.Drop
+        ):
+            tbl = stmt.find(exp.Table)
+            cat = tbl.args.get("catalog") if tbl is not None else None
+            if cat is not None and tbl.args.get("db") is not None and cat.name:
+                return str(cat.name)
+    return None
+
+
+def _catalog_matches(cat: Any, name: str) -> bool:
+    wanted = (name or "").strip().lower()
+    return wanted in {
+        str(getattr(cat, "name", "") or "").strip().lower(),
+        str(getattr(cat, "slug", "") or "").strip().lower(),
+    }
+
+
+def _resolve_ddl_catalog(
+    owned_catalogs: list[Any],
+    visible_catalog_names: set[str],
+    explicit_catalog: str | None,
+    requested_catalog: str | None,
+) -> Any | None:
+    """Pick the workspace-owned catalog a DDL/DML statement must act on (issue #587).
+
+    Precedence: catalog in a 3-part name > ``catalog`` in the request > the workspace default.
+    A named catalog that does not exist is refused instead of silently falling back to the
+    default catalog, and a bare name in a multi-catalog workspace with no default is ambiguous.
+    Returns ``None`` only when the workspace has no catalog yet (legacy auto-create path).
+    """
+    requested = (requested_catalog or "").strip()
+    named = (explicit_catalog or "").strip() or (
+        requested if requested.lower() not in _LEGACY_CATALOG_PLACEHOLDERS else ""
+    )
+    if named:
+        for cat in owned_catalogs:
+            if _catalog_matches(cat, named):
+                return cat
+        if named.lower() in visible_catalog_names:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Catalog '{named}' is shared and read-only here.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Catalog '{named}' not found in this workspace.",
+        )
+
+    if requested:
+        for cat in owned_catalogs:
+            if _catalog_matches(cat, requested):
+                return cat
+    if not owned_catalogs:
+        return None
+    default = next((c for c in owned_catalogs if getattr(c, "is_default", False)), None)
+    if default is not None:
+        return default
+    if len(owned_catalogs) == 1:
+        return owned_catalogs[0]
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=(
+            "Ambiguous catalog: this workspace has several catalogs and no default. "
+            "Qualify the table as <catalog>.<schema>.<table> or pass an explicit 'catalog'."
+        ),
+    )
+
+
 def _find_catalog_table(
     catalogs: list[dict[str, Any]] | None,
     schema_slug: str,
     table_slug: str,
+    catalog_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Find the registered catalog table (manifest dict) a DDL/DML statement targets."""
     for cat in catalogs or []:
+        if catalog_id and str(cat.get("id")) != str(catalog_id):
+            continue
         for sch in cat.get("schemas") or []:
             s_slug = ai_service._safe_identifier(sch.get("slug") or sch.get("name") or "default")
             if s_slug.lower() != schema_slug.lower() and schema_slug.lower() != "default":
@@ -412,6 +500,7 @@ def _sync_catalog_table_metadata(
     s3_uri: str | None,
     column_defs: list[dict[str, Any]],
     operation: str,
+    catalog_id: Any | None = None,
 ) -> None:
     """Synchronize DDL/DML table creation, alteration, or drop with Postgres CatalogTable metadata."""
     try:
@@ -419,15 +508,29 @@ def _sync_catalog_table_metadata(
         sch_slug = _slugify(schema_slug or "default")
         tbl_slug = _slugify(table_slug)
 
-        catalog = (
-            db.query(Catalog)
-            .filter(
-                Catalog.owner_workspace_id == workspace.id,
-                Catalog.deleted_at.is_(None),
+        if catalog_id:
+            catalog = (
+                db.query(Catalog)
+                .filter(
+                    Catalog.id == uuid.UUID(str(catalog_id)),
+                    Catalog.owner_workspace_id == workspace.id,
+                    Catalog.deleted_at.is_(None),
+                )
+                .first()
             )
-            .order_by(Catalog.is_default.desc(), Catalog.created_at)
-            .first()
-        )
+            if catalog is None:
+                logger.warning("Catalog %s not found for DDL sync; skipping", catalog_id)
+                return
+        else:
+            catalog = (
+                db.query(Catalog)
+                .filter(
+                    Catalog.owner_workspace_id == workspace.id,
+                    Catalog.deleted_at.is_(None),
+                )
+                .order_by(Catalog.is_default.desc(), Catalog.created_at)
+                .first()
+            )
         if not catalog:
             catalog = Catalog(
                 id=uuid.uuid4(),
@@ -670,6 +773,8 @@ def _execute_statement_on_duckdb(
     workspace: Workspace,
     user: User,
     db: Session | None = None,
+    ddl_catalog_id: str | None = None,
+    ddl_catalog_name: str | None = None,
 ) -> None:
     """Execute the validated SQL statement in DuckDB, handling DDL/DML sync and chunking."""
     start_ts = time.perf_counter()
@@ -710,7 +815,9 @@ def _execute_statement_on_duckdb(
         target_table: dict[str, Any] | None = None
 
         if op in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP") and ddl_schema and ddl_table:
-            target_table = _find_catalog_table(catalogs, ddl_schema, ddl_table)
+            target_table = _find_catalog_table(
+                catalogs, ddl_schema, ddl_table, catalog_id=ddl_catalog_id
+            )
             if target_table:
                 try:
                     con.execute(f'DROP VIEW IF EXISTS "{ddl_schema}"."{ddl_table}"')
@@ -795,7 +902,7 @@ def _execute_statement_on_duckdb(
             s3_uri = _export_table_to_workspace_s3(
                 con=con,
                 workspace_slug=workspace.slug,
-                catalog_slug=req.catalog,
+                catalog_slug=ddl_catalog_name or req.catalog,
                 schema_slug=ddl_schema,
                 table_slug=ddl_table,
                 bucket=DEFAULT_BUCKET,
@@ -805,24 +912,26 @@ def _execute_statement_on_duckdb(
                     db=db,
                     workspace=workspace,
                     user=user,
-                    catalog_slug=req.catalog,
+                    catalog_slug=ddl_catalog_name or req.catalog,
                     schema_slug=ddl_schema,
                     table_slug=ddl_table,
                     s3_uri=s3_uri,
                     column_defs=col_defs,
                     operation=op,
+                    catalog_id=ddl_catalog_id,
                 )
         elif op == "DROP" and ddl_schema and ddl_table and db is not None:
             _sync_catalog_table_metadata(
                 db=db,
                 workspace=workspace,
                 user=user,
-                catalog_slug=req.catalog,
+                catalog_slug=ddl_catalog_name or req.catalog,
                 schema_slug=ddl_schema,
                 table_slug=ddl_table,
                 s3_uri=None,
                 column_defs=[],
                 operation="DROP",
+                catalog_id=ddl_catalog_id,
             )
 
         manifest, chunks = _build_chunks_and_manifest(
@@ -884,8 +993,7 @@ def _to_execution_response(stored: StoredStatement) -> StatementExecutionRespons
 
 
 def _assert_statement_workspace_access(stored: StoredStatement, ws: Workspace, user: User) -> None:
-    is_superadmin = getattr(user, "role", None) == "superadmin"
-    if is_superadmin:
+    if is_effective_superadmin(user):
         return
     if stored.workspace_id != str(ws.id) and stored.workspace_slug != ws.slug:
         raise HTTPException(
@@ -906,7 +1014,8 @@ def execute_statement(
 ) -> StatementExecutionResponse:
     """Execute a SQL query or DDL/DML statement with workspace isolation guardrails."""
     ws, role, user = ctx
-    is_superadmin = getattr(user, "role", None) == "superadmin"
+    # Effective (token-aware) superadmin: a non-admin PAT owned by a superadmin is NOT one (#587).
+    is_superadmin = is_effective_superadmin(user)
 
     cleaned_sql = (req.statement or "").strip()
     if not cleaned_sql:
@@ -917,7 +1026,7 @@ def execute_statement(
 
     # 1. Enforce workspace RBAC for DDL/DML write statements
     is_write = is_write_sql(cleaned_sql)
-    if is_write and not is_superadmin and role not in ("write", "admin", "owner", "superadmin"):
+    if is_write and not can_run_write_sql(user, role, ws):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access Denied: Workspace viewer role is read-only. Write or admin role is required for DDL/DML statements.",
@@ -929,7 +1038,7 @@ def execute_statement(
         if statement_verb.startswith("RESTORE"):
             import iceberg_service
 
-            if not is_superadmin and role not in ("write", "admin", "owner", "superadmin"):
+            if not can_run_write_sql(user, role, ws):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access Denied: Write or admin role is required to RESTORE a table.",
@@ -1037,6 +1146,37 @@ def execute_statement(
             detail=reason or "Access Denied: SQL statement violates workspace guardrails.",
         )
 
+    # 2c. Scope DDL/DML to the catalog the request names (issue #587), before any side effect.
+    ddl_catalog_id: str | None = None
+    ddl_catalog_name: str | None = None
+    if is_write:
+        ddl_op, _, _ = _extract_ddl_dml_target(
+            ai_service.strip_catalog_qualifiers(cleaned_sql, catalogs),
+            ai_service._safe_identifier(req.schema_name or "default"),
+        )
+        if ddl_op in _DDL_OPERATIONS:
+            owned = (
+                db.query(Catalog)
+                .filter(Catalog.owner_workspace_id == ws.id, Catalog.deleted_at.is_(None))
+                .order_by(Catalog.is_default.desc(), Catalog.created_at)
+                .all()
+            )
+            visible = {
+                str(v).strip().lower()
+                for c in catalogs
+                for v in (c.get("name"), c.get("slug"))
+                if v
+            }
+            resolved = _resolve_ddl_catalog(
+                owned,
+                visible,
+                _extract_target_catalog_name(cleaned_sql),
+                req.catalog,
+            )
+            if resolved is not None:
+                ddl_catalog_id = str(resolved.id)
+                ddl_catalog_name = resolved.name
+
     statement_id = str(uuid.uuid4())
     stored = StoredStatement(
         statement_id=statement_id,
@@ -1066,6 +1206,8 @@ def execute_statement(
                     workspace=ws,
                     user=user,
                     db=bg_db,
+                    ddl_catalog_id=ddl_catalog_id,
+                    ddl_catalog_name=ddl_catalog_name,
                 )
             finally:
                 bg_db.close()
@@ -1081,6 +1223,8 @@ def execute_statement(
         workspace=ws,
         user=user,
         db=db,
+        ddl_catalog_id=ddl_catalog_id,
+        ddl_catalog_name=ddl_catalog_name,
     )
     return _to_execution_response(stored)
 

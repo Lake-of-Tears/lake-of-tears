@@ -137,6 +137,22 @@ Every member within a workspace holds one of three roles:
 | Configure workspace settings & rename workspace | Yes | No | No |
 | Soft-delete or purge owned catalogs | Yes | No | No |
 
+### SQL Statement Classes by Role (and Personal Access Tokens)
+
+The SQL Statements API (`POST /api/sql/statements`, used by `angler sql` and the SQL Editor) classifies every statement **fail-closed**: only `SELECT`, `WITH ... SELECT`, `VALUES`, `DESCRIBE`, `SHOW`, `SUMMARIZE` and `EXPLAIN` of a read are *read* statements. Everything else is a *write*.
+
+| Statement class | `read` | `write` | `admin` / `owner` |
+|---|:---:|:---:|:---:|
+| `SELECT`, `WITH ... SELECT`, `VALUES`, `DESCRIBE`, `SHOW`, `SUMMARIZE`, `EXPLAIN` | Yes | Yes | Yes |
+| `CREATE` (table, view, macro, schema), `CREATE TABLE AS`, `DROP`, `ALTER`, `TRUNCATE` | 403 | Yes | Yes |
+| `INSERT`, `UPDATE`, `DELETE`, `MERGE` | 403 | Yes | Yes |
+| `COPY ... TO`, `COPY ... FROM` (workspace prefix only), `UNDROP`, `RESTORE` | 403 | Yes | Yes |
+| `ATTACH`, `INSTALL`, `LOAD`, `PRAGMA`, `SET`, `EXPORT/IMPORT DATABASE`, `CALL` | 403 | 403 | 403 (blocked for every role) |
+
+**Personal Access Tokens never exceed their grant.** A token's effective rights are the *lower* of (a) the token's role on the workspace (`read`, `write`, `admin`; see `angler tokens create --role`) and (b) the creator's own workspace role. A `read` token is read-only even if its creator is a workspace `owner` or a platform `superadmin`; a platform superadmin is only treated as one by a token that carries the `admin` scope. Write attempts by a read-only caller are rejected with `403`.
+
+**DDL is scoped to one catalog.** The target catalog is, in order: the catalog in a three-part name (`catalog.schema.table`), the request's `catalog`, then the workspace default catalog. A catalog that does not exist in the workspace returns `404`, a shared (read-only) catalog returns `403`, and a bare name in a multi-catalog workspace with no default returns `400` asking for an explicit catalog.
+
 ---
 
 ## 3. Workspace Administration & Lifecycle
