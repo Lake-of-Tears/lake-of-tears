@@ -321,8 +321,58 @@ _FILE_PATH_LIKE_RE = re.compile(
 )
 
 
+_READ_FIRST_KEYWORD_RE = re.compile(
+    r"^\s*\(?\s*(SELECT|WITH|FROM|VALUES|TABLE|DESCRIBE|DESC|SHOW|SUMMARIZE)\b", re.IGNORECASE
+)
+_EXPLAIN_RE = re.compile(
+    r"^\s*EXPLAIN\s+(?:ANALYZE\s+)?(?:\([^)]*\)\s*)?(.*)$", re.IGNORECASE | re.DOTALL
+)
+_WRITE_KEYWORD_RE = re.compile(
+    r"\b(CREATE|INSERT|UPDATE|DELETE|ALTER|DROP|UNDROP|RESTORE|MERGE|TRUNCATE|COPY|REPLACE|"
+    r"ATTACH|DETACH|INSTALL|LOAD|PRAGMA|SET|RESET|EXPORT|IMPORT|CALL|VACUUM|CHECKPOINT|GRANT|"
+    r"REVOKE|COMMENT|USE)\b",
+    re.IGNORECASE,
+)
+_WRITE_NODE_TYPES: tuple[type, ...] = (
+    exp.Create,
+    exp.Insert,
+    exp.Update,
+    exp.Delete,
+    exp.Alter,
+    exp.Drop,
+    exp.Merge,
+    exp.TruncateTable,
+    exp.Copy,
+)
+
+
+def _strip_sql_literals_and_comments(sql: str) -> str:
+    cleaned = re.sub(r"--.*?$", " ", sql, flags=re.MULTILINE)
+    cleaned = re.sub(r"/\*.*?\*/", " ", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"'(?:''|[^'])*'", "''", cleaned)
+    return re.sub(r'"(?:""|[^"])*"', '""', cleaned).strip()
+
+
+def _text_is_read_only(sql: str) -> bool:
+    """Conservative textual read-only check used when a statement cannot be parsed or is an
+    opaque ``Command`` node. Anything not clearly a read counts as a write (fail closed)."""
+    text = _strip_sql_literals_and_comments(sql).rstrip(";").strip()
+    explain = _EXPLAIN_RE.match(text)
+    if explain:
+        text = explain.group(1).strip()
+    if not _READ_FIRST_KEYWORD_RE.match(text):
+        return False
+    return not _WRITE_KEYWORD_RE.search(text)
+
+
 def is_write_sql(sql: str) -> bool:
-    """Return True if the SQL statement contains DDL or DML operations (CREATE, INSERT, UPDATE, DELETE, ALTER, DROP, UNDROP, COPY TO)."""
+    """Return True unless every statement is provably read-only.
+
+    This is an allowlist, not a denylist (issue #587): anything that is not a plain
+    ``SELECT``/``WITH``/``VALUES``/``DESCRIBE``/``SHOW``/``SUMMARIZE``/``EXPLAIN`` of a read is
+    treated as a write, so new or exotic statement classes (``ATTACH``, ``EXPORT DATABASE``,
+    ``PRAGMA``, ``CALL`` ...) are denied to read-only callers by default.
+    """
     cleaned = re.sub(r"--.*?$", "", sql, flags=re.MULTILINE)
     cleaned = re.sub(r"/\*.*?\*/", "", cleaned, flags=re.DOTALL).strip()
     if not cleaned:
@@ -333,33 +383,27 @@ def is_write_sql(sql: str) -> bool:
 
     try:
         statements = [s for s in sqlglot.parse(cleaned, read="duckdb") if s is not None]
-        for stmt in statements:
-            for node in stmt.walk():
-                if isinstance(
-                    node,
-                    exp.Create
-                    | exp.Insert
-                    | exp.Update
-                    | exp.Delete
-                    | exp.Alter
-                    | exp.Drop
-                    | exp.Merge
-                    | exp.TruncateTable,
-                ):
-                    return True
-                if isinstance(node, exp.Copy):
-                    # COPY ... TO is a write; COPY tbl FROM is an insert/write into tbl
-                    return True
     except Exception:
-        pass
+        return not _text_is_read_only(cleaned)
+    if not statements:
+        return not _text_is_read_only(cleaned)
 
-    return bool(
-        re.match(
-            r"^\s*\(?\s*(CREATE|INSERT|UPDATE|DELETE|ALTER|DROP|COPY|TRUNCATE|MERGE|REPLACE)\b",
-            cleaned,
-            re.IGNORECASE,
-        )
-    )
+    for stmt in statements:
+        if any(isinstance(node, _WRITE_NODE_TYPES) for node in stmt.walk()):
+            return True
+        if isinstance(stmt, exp.Command):
+            # Opaque to sqlglot (EXPLAIN, ATTACH, PRAGMA, CALL, ...): decide on the raw text.
+            if not _text_is_read_only(stmt.sql(dialect="duckdb")):
+                return True
+            continue
+        if isinstance(stmt, exp.Select | exp.Subquery | exp.Values | exp.Describe | exp.Show):
+            continue
+        if isinstance(stmt, getattr(exp, "SetOperation", exp.Union)):
+            continue
+        if _text_is_read_only(stmt.sql(dialect="duckdb")):
+            continue
+        return True
+    return False
 
 
 def is_s3_write_path_allowed(
@@ -496,6 +540,19 @@ def validate_statement_guardrails(
     cleaned = re.sub(r"/\*.*?\*/", "", cleaned, flags=re.DOTALL).strip()
     if not cleaned:
         return False, "SQL statement cannot be empty."
+
+    # Plain EXPLAIN of a read is a read: sqlglot parses it as an opaque Command, which would be
+    # rejected as an "administrative" statement. Validate the inner statement instead.
+    explain = re.match(r"^\s*EXPLAIN\s+(?!ANALYZE\b|\()(.+)$", cleaned, re.IGNORECASE | re.DOTALL)
+    if explain and not is_write_sql(explain.group(1)):
+        return validate_statement_guardrails(
+            explain.group(1),
+            workspace_slug,
+            catalogs=catalogs,
+            allowed_patterns=allowed_patterns,
+            is_superadmin=is_superadmin,
+            bucket=bucket,
+        )
 
     if _DANGEROUS_STATEMENT_RE.search(cleaned):
         return (
