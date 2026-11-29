@@ -181,6 +181,10 @@ superset:
     tag: "4.1.4"
     pullPolicy: IfNotPresent
 
+  # Table format for NEW catalog tables written by pipelines (write_to_storage). Empty = Iceberg.
+  # Set to "parquet" to keep the legacy Hive Parquet layout for new tables.
+  defaultTableFormat: ""
+
   # Flask secret key — REQUIRED
   secretKey: ""
 

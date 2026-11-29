@@ -97,6 +97,10 @@
 {{- end }}
 - name: BACKEND_URL
   value: "http://{{ include "lake-of-tears.fullname" . }}-backend:8000"
+{{- with .Values.airflow.defaultTableFormat }}
+- name: LOT_DEFAULT_TABLE_FORMAT
+  value: {{ . | quote }}
+{{- end }}
 - name: POSTGRES_AUTH_PASSWORD
   valueFrom:
     secretKeyRef:
