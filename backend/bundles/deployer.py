@@ -425,12 +425,21 @@ _BUNDLE_TASK_RUNNER_CODE = '''def _run_bundle_task(**kwargs):
                     con.close()
                     return {"status": "success", "task": task_name, "entrypoint": entrypoint, "format": "iceberg", "rows": arrow_tbl.num_rows}
                 except Exception as exc:
-                    logger.warning(
-                        "Iceberg write failed for %s.%s (%s); falling back to direct Parquet export",
-                        target_schema,
-                        target_table,
-                        exc,
+                    # Never fall back to a raw Parquet export for an Iceberg table: that leaves the
+                    # table without the rows, drops a stray data.parquet beside its metadata and
+                    # still reports success. Fail the task so Airflow retries and alerts (#596).
+                    logger.error(
+                        "Iceberg write failed for %s.%s: %s", target_schema, target_table, exc
                     )
+                    try:
+                        if conn:
+                            conn.close()
+                        con.close()
+                    except Exception:
+                        pass
+                    raise RuntimeError(
+                        f"Iceberg write to {target_schema}.{target_table} failed: {exc}"
+                    ) from exc
 
             con.execute(f'DROP VIEW IF EXISTS "{target_schema}"."{target_table}";')
             info = table_map.get((target_schema, target_table))
