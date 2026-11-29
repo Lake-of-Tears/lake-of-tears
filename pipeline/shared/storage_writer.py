@@ -114,7 +114,7 @@ def resolve_table_format(
     if _is_legacy_parquet_table(workspace, catalog, schema, table):
         logger.info(
             "%s.%s.%s is an existing Parquet table; writing Parquet. Migrate it to Iceberg with "
-            "POST .../iceberg/migrate, or pass format='iceberg' to convert on write.",
+            "POST .../migrate-to-iceberg, or pass format='iceberg' to convert on write.",
             catalog,
             schema,
             table,

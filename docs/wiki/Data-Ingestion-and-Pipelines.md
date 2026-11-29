@@ -121,7 +121,7 @@ A **new** catalog table (`catalog`, `schema` and `table` all given) is written a
 2. the `LOT_DEFAULT_TABLE_FORMAT` environment variable (operators set it with `airflow.defaultTableFormat` in the Helm values),
 3. Iceberg for a new catalog table.
 
-These cases stay on the Hive Parquet layout shown above: `source=` writes (raw landing data has no catalog table to register), and catalog tables that **already exist as Parquet** (a pipeline never changes a table's format behind your back). Move an existing table with the zero-copy migration (`POST .../iceberg/migrate`), or pass `format="iceberg"` to convert it on the next write.
+These cases stay on the Hive Parquet layout shown above: `source=` writes (raw landing data has no catalog table to register), and catalog tables that **already exist as Parquet** (a pipeline never changes a table's format behind your back). Move an existing table with the zero-copy migration (`POST .../migrate-to-iceberg`), or pass `format="iceberg"` to convert it on the next write.
 
 Writing the files does **not** create the catalog entry. To make the data appear in the catalog explorer, create the table in the Lake UI (or the catalog API) with an `s3_path_pattern` such as `s3://datalake/production/revenue/example_orders/**/*.parquet`. See [Workspaces and Catalog Management](Workspaces-and-Catalog-Management.md) for how catalogs, schemas and tables are owned and shared.
 
