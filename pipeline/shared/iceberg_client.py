@@ -179,6 +179,46 @@ def parse_identifier(
     return parts[0], parts[1], parts[2]
 
 
+def _parse_sort_by(spec: Any) -> list[tuple[str, str]]:
+    if spec is None:
+        return []
+    out: list[tuple[str, str]] = []
+    for item in spec.split(",") if isinstance(spec, str) else list(spec):
+        parts = str(item).strip().split()
+        if not parts:
+            continue
+        direction = parts[1].lower() if len(parts) > 1 else "asc"
+        if len(parts) > 2 or direction not in ("asc", "desc"):
+            raise ValueError(f"Invalid sort key '{item}': use 'column' or 'column asc|desc'")
+        out.append((parts[0], direction))
+    return out
+
+
+def _table_sort_by(tbl: Any) -> list[tuple[str, str]]:
+    order = tbl.sort_order()
+    if order.is_unsorted:
+        return []
+    return [
+        (
+            tbl.schema().find_column_name(f.source_id),
+            "desc" if "DESC" in str(f.direction).upper() else "asc",
+        )
+        for f in order.fields
+        if "identity" in str(f.transform).lower()
+    ]
+
+
+def _set_sort_order(tbl: Any, keys: list[tuple[str, str]]) -> None:
+    if keys == _table_sort_by(tbl):
+        return
+    from pyiceberg.transforms import IdentityTransform
+
+    update = tbl.update_sort_order()
+    for column, direction in keys:
+        (update.desc if direction == "desc" else update.asc)(column, IdentityTransform())
+    update.commit()
+
+
 def write_table(
     data: Any,
     identifier: str | tuple[str, ...] | None = None,
@@ -189,6 +229,7 @@ def write_table(
     workspace: str | None = None,
     mode: str = MODE_APPEND,
     partition_by: list[str] | None = None,
+    sort_by: list[str] | str | None = None,
     evolve_schema: bool = True,
     snapshot_properties: dict[str, str] | None = None,
     client: Any = None,
@@ -218,6 +259,20 @@ def write_table(
             with tbl.update_spec() as spec:
                 for column in partition_by:
                     spec.add_identity(column)
+
+    keys = _parse_sort_by(sort_by)
+    missing = [c for c, _d in keys if c not in arrow.schema.names]
+    if missing:
+        raise ValueError(f"sort_by column(s) not in the data: {', '.join(missing)}")
+    if keys:
+        _set_sort_order(tbl, keys)
+    else:
+        keys = _table_sort_by(tbl)
+    if keys and arrow.num_rows > 1:
+        missing = [c for c, _d in keys if c not in arrow.schema.names]
+        if missing:
+            raise ValueError(f"sort_by column(s) not in the data: {', '.join(missing)}")
+        arrow = arrow.sort_by([(c, "descending" if d == "desc" else "ascending") for c, d in keys])
 
     last_error: Exception | None = None
     for attempt in range(_COMMIT_RETRIES):

@@ -136,6 +136,13 @@ class TableResource(BaseModel):
     columns: list[ColumnDef] = Field(default_factory=list, description="Column definitions")
     partition_by: list[str] = Field(default_factory=list, description="Partition columns")
     primary_key: list[str] = Field(default_factory=list, description="Primary key columns")
+    sort_by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Iceberg sort order applied on write and compaction, e.g. [ts, user_id desc]. "
+            "Cluster by the columns queries filter on so files get tight min/max ranges."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -150,12 +157,34 @@ class TableResource(BaseModel):
             return data
         return data
 
+    @model_validator(mode="after")
+    def check_sort_by(self) -> TableResource:
+        """sort_by is Iceberg-only and may only name declared columns."""
+        if not self.sort_by:
+            return self
+        if self.format != "iceberg":
+            raise ValueError(
+                f"sort_by is only supported for iceberg tables (format: {self.format})"
+            )
+        known = {c.name for c in self.columns}
+        for item in self.sort_by:
+            parts = item.split()
+            if (
+                not parts
+                or len(parts) > 2
+                or (len(parts) == 2 and parts[1].lower() not in ("asc", "desc"))
+            ):
+                raise ValueError(f"Invalid sort_by key '{item}': use 'column' or 'column asc|desc'")
+            if known and parts[0] not in known:
+                raise ValueError(f"sort_by column '{parts[0]}' is not a declared column")
+        return self
+
     @field_validator("format", mode="before")
     @classmethod
     def normalize_format(cls, v: Any) -> str:
         return str(v or "iceberg").strip().lower() or "iceberg"
 
-    @field_validator("partition_by", "primary_key", mode="before")
+    @field_validator("partition_by", "primary_key", "sort_by", mode="before")
     @classmethod
     def parse_str_list(cls, v: Any) -> list[str]:
         if isinstance(v, str):

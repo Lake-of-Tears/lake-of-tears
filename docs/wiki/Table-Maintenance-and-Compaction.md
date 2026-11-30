@@ -40,6 +40,21 @@ PUT  /api/catalogs/{catalog_id}/schemas/{schema_id}/tables/{table_id}/iceberg/ma
 | `retain_last_snapshots` | `5` | Snapshots always kept |
 | `orphan_older_than_hours` | `72` | Minimum age of an orphan before deletion |
 
+## Sort order (clustering) for faster filters
+
+Compaction only helps filters if each file covers a narrow slice of the data. Give a table a
+sort order and every write and every compaction sorts by it, so min/max statistics per file stay
+tight and a `WHERE ts >= ...` query skips most files.
+
+- **Bundle:** `sort_by: [ts, user_id desc]` on an Iceberg table in `lake.toon` (columns must be declared; Iceberg tables only). Applied when the table is created and by the task runner on every append.
+- **Python:** `write_to_storage(df, ..., format="iceberg", sort_by=["ts", "user_id desc"])`. The order is stored in the table's Iceberg metadata, so later writes without `sort_by` keep using it.
+- **Compaction:** rewrites each partition in the table's sort order.
+
+Notes: the order is applied per write, not globally. A small append is sorted within itself, and
+compaction is what merges the files into a clustered layout. Only plain column (identity) sort
+keys are applied; bucket or date transforms set by other engines are kept in the metadata but
+ignored by LoT sorting.
+
 ## Run it by hand
 
 ```
