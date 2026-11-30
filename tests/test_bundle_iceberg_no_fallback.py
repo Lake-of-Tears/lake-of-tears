@@ -17,23 +17,26 @@ SQL = "INSERT INTO silver.fact_orders SELECT 1 AS id"
 class _Con:
     """Records DuckDB statements; just enough surface for the INSERT INTO path."""
 
-    def __init__(self):
+    def __init__(self, arrow=None):
+        self.arrow = arrow
         self.statements: list[str] = []
         self.closed = False
 
     def execute(self, sql, *a):
         self.statements.append(sql)
         rel = MagicMock()
-        rel.to_arrow_table.return_value = MagicMock(num_rows=1, schema=MagicMock())
+        rel.to_arrow_table.return_value = (
+            self.arrow if self.arrow is not None else MagicMock(num_rows=1, schema=MagicMock())
+        )
         return rel
 
     def close(self):
         self.closed = True
 
 
-def _run(monkeypatch, fmt: str, append_error: Exception | None):
+def _run(monkeypatch, fmt: str, append_error: Exception | None, arrow=None, sort_fields=()):
     """Execute the generated runner for one INSERT task against fully faked backends."""
-    con = _Con()
+    con = _Con(arrow)
     duckdb = types.ModuleType("duckdb")
     duckdb.connect = lambda *a, **k: con
 
@@ -51,6 +54,8 @@ def _run(monkeypatch, fmt: str, append_error: Exception | None):
 
     ice_table = MagicMock()
     ice_table.append.side_effect = append_error
+    ice_table.sort_order.return_value.fields = list(sort_fields)
+    ice_table.schema.return_value.find_column_name.return_value = "ts"
     ice_catalog = MagicMock()
     ice_catalog.load_table.return_value = ice_table
     pyiceberg = types.ModuleType("pyiceberg")
@@ -126,3 +131,20 @@ def test_parquet_tables_still_export_parquet(monkeypatch):
 
 def test_runner_source_has_no_iceberg_parquet_fallback():
     assert "falling back to direct Parquet export" not in deployer._BUNDLE_TASK_RUNNER_CODE
+
+
+def test_runner_sorts_by_the_tables_iceberg_sort_order(monkeypatch):
+    """#104: appends are sorted by the table's identity sort order before they are written."""
+    import pyarrow as pa
+
+    arrow = pa.table({"ts": [3, 1, 2, 5, 4], "v": list("abcde")})
+    field = MagicMock()
+    field.transform = "identity"
+    field.direction = "asc"
+    field.source_id = 1
+    _result, error, _copies, ice_table, _ = _run(
+        monkeypatch, "iceberg", None, arrow=arrow, sort_fields=[field]
+    )
+    assert error is None
+    written = ice_table.append.call_args.args[0]
+    assert written["ts"].to_pylist() == [1, 2, 3, 4, 5]

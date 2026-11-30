@@ -135,6 +135,7 @@ def write_to_storage(
     format: str | None = None,
     mode: str = "append",
     partition_by: list[str] | None = None,
+    sort_by: list[str] | str | None = None,
 ):
     """Write a DataFrame to MinIO scoped to a workspace prefix (Parquet files or an Iceberg table).
 
@@ -146,7 +147,9 @@ def write_to_storage(
 
     Iceberg usage: write_to_storage(df, workspace="dev", catalog="production", schema="revenue", table="stripe_charges", format="iceberg", mode="append")
       → ACID commit (append | overwrite, with schema evolution) through the LoT Iceberg REST
-        catalog; returns the table location.
+        catalog; returns the table location. `sort_by=["ts", "user_id desc"]` sorts each write
+        and stores the table's sort order, so queries filtering on those columns skip files
+        (Iceberg only; later writes and compaction keep using the stored order).
 
     Format: `format` defaults to $LOT_DEFAULT_TABLE_FORMAT, otherwise Iceberg for a new
     catalog table. `source=`-only writes and tables that already exist as Parquet stay Parquet
@@ -170,6 +173,7 @@ def write_to_storage(
             workspace=ws,
             mode=mode,
             partition_by=partition_by,
+            sort_by=sort_by,
             snapshot_properties={"lot.source": source or "storage-writer"},
         )
         return result["location"]

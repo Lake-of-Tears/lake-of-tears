@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from iceberg_catalog import load_iceberg_table
+from iceberg_writer import sort_arrow, table_sort_by
 from models import CatalogTable
 from pyiceberg.expressions import AlwaysTrue, And, BooleanExpression, EqualTo, IsNull
 from pyiceberg.manifest import DataFile, DataFileContent
@@ -271,7 +272,10 @@ def compact_table(
         result["partitions_compacted"] = plan["groups"]
         result["files_rewritten"] = plan["data_files"]
         if not dry_run:
-            table.overwrite(table.scan().to_arrow(), snapshot_properties=props)
+            table.overwrite(
+                sort_arrow(table.scan().to_arrow(), table_sort_by(table)),
+                snapshot_properties=props,
+            )
     else:
         budget = max_bytes
         chosen: list[tuple[BooleanExpression, int]] = []
@@ -289,7 +293,9 @@ def compact_table(
         if chosen and not dry_run:
             with table.transaction() as txn:
                 for row_filter, _count in chosen:
-                    data = table.scan(row_filter=row_filter).to_arrow()
+                    data = sort_arrow(
+                        table.scan(row_filter=row_filter).to_arrow(), table_sort_by(table)
+                    )
                     txn.overwrite(data, overwrite_filter=row_filter, snapshot_properties=props)
 
     if dry_run or not result["files_rewritten"]:

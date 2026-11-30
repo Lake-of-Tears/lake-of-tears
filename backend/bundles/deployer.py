@@ -418,6 +418,17 @@ _BUNDLE_TASK_RUNNER_CODE = '''def _run_bundle_task(**kwargs):
                         ice_tbl = ice_catalog.create_table(ice_ident, schema=arrow_tbl.schema)
                     with ice_tbl.update_schema() as schema_update:
                         schema_update.union_by_name(arrow_tbl.schema)
+                    # Sort by the table's declared sort order so files get tight min/max ranges.
+                    sort_keys = []
+                    for sort_field in ice_tbl.sort_order().fields:
+                        if "identity" in str(sort_field.transform).lower():
+                            sort_keys.append((
+                                ice_tbl.schema().find_column_name(sort_field.source_id),
+                                "descending" if "DESC" in str(sort_field.direction).upper() else "ascending",
+                            ))
+                    sort_keys = [k for k in sort_keys if k[0] in arrow_tbl.schema.names]
+                    if sort_keys and arrow_tbl.num_rows > 1:
+                        arrow_tbl = arrow_tbl.sort_by(sort_keys)
                     ice_tbl.append(arrow_tbl, snapshot_properties={"lot.source": f"bundle:{bundle_name}/{task_name}"})
                     logger.info("Appended %d rows to Iceberg table %s", arrow_tbl.num_rows, ".".join(ice_ident))
                     if conn:
@@ -1289,7 +1300,7 @@ class BundleDeployer:
                     logger.debug("Could not infer Parquet schema for %s: %s", s3_pattern, exc)
                     return []
 
-            pending_iceberg: list[tuple[CatalogTable, list[str]]] = []
+            pending_iceberg: list[tuple[CatalogTable, list[str], list[str]]] = []
             for tbl_res in bundle_spec.resources.tables:
                 clean_tbl_name = tbl_res.name.strip()
                 parent_sch = _get_schema(tbl_res.catalog, tbl_res.schema_name)
@@ -1326,7 +1337,9 @@ class BundleDeployer:
                         # by the first pipeline write when the manifest lists no columns).
                         tbl.format = "iceberg"
                         tbl.s3_path_pattern = None
-                        pending_iceberg.append((tbl, list(tbl_res.partition_by)))
+                        pending_iceberg.append(
+                            (tbl, list(tbl_res.partition_by), list(tbl_res.sort_by))
+                        )
                     db.add(tbl)
                     db.flush()
                 else:
@@ -1486,9 +1499,11 @@ class BundleDeployer:
             db.refresh(bundle_record)
 
             # Materialize declared Iceberg tables that list columns (empty table + v1 metadata)
-            for ice_tbl, partition_cols in pending_iceberg:
+            for ice_tbl, partition_cols, sort_cols in pending_iceberg:
                 try:
-                    cls._materialize_iceberg_table(db, workspace, ice_tbl, partition_cols)
+                    cls._materialize_iceberg_table(
+                        db, workspace, ice_tbl, partition_cols, sort_cols
+                    )
                 except Exception as ice_exc:
                     db.rollback()
                     logger.warning(
@@ -1538,7 +1553,11 @@ class BundleDeployer:
 
     @staticmethod
     def _materialize_iceberg_table(
-        db: Session, workspace: Workspace, tbl: CatalogTable, partition_cols: list[str]
+        db: Session,
+        workspace: Workspace,
+        tbl: CatalogTable,
+        partition_cols: list[str],
+        sort_cols: list[str] | None = None,
     ) -> None:
         """Create the Iceberg metadata for a declared `format: iceberg` bundle table."""
         if not tbl.column_defs:
@@ -1548,7 +1567,18 @@ class BundleDeployer:
         except ImportError:
             from backend import iceberg_catalog
         from pyiceberg.partitioning import PartitionField, PartitionSpec
+        from pyiceberg.table.sorting import (
+            UNSORTED_SORT_ORDER,
+            SortDirection,
+            SortField,
+            SortOrder,
+        )
         from pyiceberg.transforms import IdentityTransform
+
+        try:
+            from iceberg_writer import parse_sort_by
+        except ImportError:
+            from backend.iceberg_writer import parse_sort_by
 
         iceberg_schema = iceberg_catalog.schema_from_column_defs(tbl.column_defs)
         spec = PartitionSpec(
@@ -1562,11 +1592,25 @@ class BundleDeployer:
                 for idx, col in enumerate(partition_cols)
             ]
         )
+        sort_order = UNSORTED_SORT_ORDER
+        sort_keys = parse_sort_by(sort_cols)
+        if sort_keys:
+            sort_order = SortOrder(
+                *[
+                    SortField(
+                        source_id=iceberg_schema.find_field(col).field_id,
+                        transform=IdentityTransform(),
+                        direction=SortDirection.DESC if d == "desc" else SortDirection.ASC,
+                    )
+                    for col, d in sort_keys
+                ]
+            )
         schema_row = tbl.schema
         iceberg_catalog.system_catalog(db, workspace).create_table(
             (schema_row.catalog.slug, schema_row.slug, tbl.slug),
             schema=iceberg_schema,
             partition_spec=spec,
+            sort_order=sort_order,
         )
 
     @staticmethod
