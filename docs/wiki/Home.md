@@ -23,6 +23,7 @@
 | [DuckDB Querying and Analytics](DuckDB-Querying-and-Analytics.md) | Where you can run SQL, connecting DuckDB to MinIO, partition-aware query patterns, vector search syntax, and using the lake from notebooks and Superset |
 | [Workspaces and Catalog Management](Workspaces-and-Catalog-Management.md) | Workspace isolation, the workspace cookie, deletion and purge lifecycles, catalog sharing and administration |
 | [Secret Management](Secret-Management.md) | Databricks-compatible secrets (`dbutils.secrets` SDK parity), internal AES-256-GCM vault, Azure Key Vault, AWS Secrets Manager, 3-tier ACLs, config templating, and automatic log redaction |
+| [Table Maintenance and Compaction](Table-Maintenance-and-Compaction.md) | Nightly Iceberg maintenance (compaction, snapshot expiry, orphan cleanup), per-table policy, manual runs, which tables are covered, and the compaction benchmark |
 
 More guides will appear in this list as they are published.
 
