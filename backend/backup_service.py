@@ -526,7 +526,8 @@ def test_backup_connection(config: dict[str, Any]) -> dict[str, Any]:
 def _k8s_clients():
     """Load in-cluster Kubernetes CoreV1 + BatchV1 clients when running in K8s."""
     try:
-        from kubernetes import client, config as k8s_config
+        from kubernetes import client
+        from kubernetes import config as k8s_config
 
         k8s_config.load_incluster_config()
         return client.CoreV1Api(), client.BatchV1Api(), os.getenv("K8S_NAMESPACE", "lake-of-tears")
@@ -590,7 +591,9 @@ def record_backup_run(db: Session, entry: dict[str, Any]) -> list[dict[str, Any]
         setting.value_str = payload
         setting.updated_at = now
     else:
-        db.add(SystemSetting(key=HISTORY_SETTING_KEY, value=None, value_str=payload, updated_at=now))
+        db.add(
+            SystemSetting(key=HISTORY_SETTING_KEY, value=None, value_str=payload, updated_at=now)
+        )
     db.commit()
     return history
 
@@ -615,7 +618,10 @@ def trigger_backup_now(db: Session, triggered_by: str = "admin") -> dict[str, An
                 metadata=client.V1ObjectMeta(
                     name=job_name,
                     namespace=ns,
-                    labels={"app.kubernetes.io/component": "backup", "backup.lot/trigger": "manual"},
+                    labels={
+                        "app.kubernetes.io/component": "backup",
+                        "backup.lot/trigger": "manual",
+                    },
                 ),
                 spec=cj.spec.job_template.spec,
             )
@@ -652,7 +658,9 @@ def get_backup_status(db: Session) -> dict[str, Any]:
         )
     elif last_run and last_run.get("status") == "failed":
         state = "failing"
-        state_message = f"Last backup failed at {last_run.get('started_at')}. Check credentials and logs."
+        state_message = (
+            f"Last backup failed at {last_run.get('started_at')}. Check credentials and logs."
+        )
     elif last_run and last_run.get("status") in ("success", "running"):
         try:
             ts = datetime.fromisoformat(str(last_run["started_at"]).replace("Z", "+00:00"))

@@ -241,7 +241,10 @@ def test_gcs_connection_test():
             "destination": {
                 "bucket": "lot-gcs",
                 "service_account_json": json.dumps(
-                    {"client_email": "backup@proj.iam.gserviceaccount.com", "private_key": "-----KEY-----"}
+                    {
+                        "client_email": "backup@proj.iam.gserviceaccount.com",
+                        "private_key": "-----KEY-----",
+                    }
                 ),
             },
         }

@@ -109,6 +109,7 @@ try:
     from bundles.router import router as bundles_router
 except ImportError:
     from backend.bundles.router import router as bundles_router
+from backup_admin_router import router as backup_admin_router
 from schemas import (
     AddMemberRequest,
     AnomalyDetectRequest,
@@ -174,7 +175,6 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from storage_router import router as storage_router
 from vault_admin_router import router as vault_admin_router
-from backup_admin_router import router as backup_admin_router
 from webhooks_router import router as webhooks_router
 
 logger = logging.getLogger("lakehouse.backend")

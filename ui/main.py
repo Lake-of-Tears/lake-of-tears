@@ -4140,11 +4140,19 @@ async def settings_admin_get(request: Request):
             "all_scopes": all_scopes,
             "vault_error": request.query_params.get("vault_error"),
             "services_overview": services_overview,
-            "backup_status": _backend_get("/api/admin/backups/status", token) or {
+            "backup_status": _backend_get("/api/admin/backups/status", token)
+            or {
                 "state": "not_configured",
                 "state_message": "Offsite backups are not configured.",
                 "destination_summary": "",
-                "config": {"enabled": False, "provider": "s3", "schedule": "0 4 * * *", "retention_days": 30, "include": ["postgres", "datalake", "workspaces"], "destination": {}},
+                "config": {
+                    "enabled": False,
+                    "provider": "s3",
+                    "schedule": "0 4 * * *",
+                    "retention_days": 30,
+                    "include": ["postgres", "datalake", "workspaces"],
+                    "destination": {},
+                },
                 "history": [],
             },
             "saved": request.query_params.get("saved"),
