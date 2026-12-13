@@ -6,7 +6,7 @@
 document.addEventListener('alpine:init', () => {
   Alpine.data('adminTabsManager', () => ({
     activeTab: 'services',
-    tabs: ['services', 'users', 'workspaces', 'vaults', 'platform'],
+    tabs: ['services', 'users', 'workspaces', 'vaults', 'backups', 'platform'],
 
     init() {
       // Expose globally for legacy inline calls and programmatic test verification
@@ -34,6 +34,8 @@ document.addEventListener('alpine:init', () => {
         this.switchTab('workspaces');
       } else if (['vault-settings', 'vaults'].includes(target)) {
         this.switchTab('vaults');
+      } else if (['backups', 'backup-settings'].includes(target)) {
+        this.switchTab('backups');
       } else if (['platform', 'settings', 'auth-settings', 'ai-settings'].includes(target)) {
         this.switchTab('platform');
       } else {
@@ -594,6 +596,125 @@ document.addEventListener('alpine:init', () => {
         }
       } catch (e) {
         if (alertEl) alertEl.remove();
+      }
+    }
+  }));
+
+  Alpine.data('backupManager', (initial = {}) => ({
+    state: initial.state || 'not_configured',
+    stateMessage: initial.state_message || 'Offsite backups are not configured.',
+    destinationSummary: initial.destination_summary || '',
+    history: Array.isArray(initial.history) ? initial.history : [],
+    config: {
+      enabled: Boolean(initial.config?.enabled),
+      provider: initial.config?.provider || 's3',
+      schedule: initial.config?.schedule || '0 4 * * *',
+      retention_days: initial.config?.retention_days || 30,
+      include: Array.isArray(initial.config?.include) ? initial.config.include : ['postgres', 'datalake', 'workspaces'],
+      encryption_enabled: Boolean(initial.config?.encryption_enabled),
+      encryption_password: initial.config?.encryption_password || '',
+      destination: {
+        bucket: initial.config?.destination?.bucket || '',
+        region: initial.config?.destination?.region || 'us-east-1',
+        endpoint: initial.config?.destination?.endpoint || '',
+        prefix: initial.config?.destination?.prefix || '',
+        account_id: initial.config?.destination?.account_id || '',
+        access_key_id: initial.config?.destination?.access_key_id || '',
+        secret_access_key: initial.config?.destination?.secret_access_key || '',
+        project_number: initial.config?.destination?.project_number || '',
+        service_account_json: initial.config?.destination?.service_account_json || '',
+        account_name: initial.config?.destination?.account_name || '',
+        container: initial.config?.destination?.container || '',
+        account_key: initial.config?.destination?.account_key || '',
+        sas_url: initial.config?.destination?.sas_url || '',
+        host: initial.config?.destination?.host || '',
+        port: initial.config?.destination?.port || 22,
+        user: initial.config?.destination?.user || '',
+        password: initial.config?.destination?.password || '',
+        ssh_key: initial.config?.destination?.ssh_key || '',
+        path: initial.config?.destination?.path || '',
+      }
+    },
+    isSaving: false,
+    isTesting: false,
+    isRunning: false,
+    feedback: null,
+
+    toggleInclude(item) {
+      const idx = this.config.include.indexOf(item);
+      if (idx >= 0) this.config.include.splice(idx, 1);
+      else this.config.include.push(item);
+    },
+
+    async refreshStatus() {
+      try {
+        const resp = await fetch('/settings/admin/backups/status');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        this.state = data.state || 'not_configured';
+        this.stateMessage = data.state_message || '';
+        this.destinationSummary = data.destination_summary || '';
+        this.history = Array.isArray(data.history) ? data.history : [];
+      } catch (_) {}
+    },
+
+    async saveConfig() {
+      this.isSaving = true;
+      this.feedback = null;
+      try {
+        const resp = await fetch('/settings/admin/backups/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.config),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+          this.feedback = { ok: true, message: 'Backup configuration saved and synced to cluster.' };
+          await this.refreshStatus();
+        } else {
+          this.feedback = { ok: false, message: body.detail || body.error || 'Failed to save backup configuration.' };
+        }
+      } catch (e) {
+        this.feedback = { ok: false, message: 'Network error: ' + e };
+      } finally {
+        this.isSaving = false;
+      }
+    },
+
+    async testConnection() {
+      this.isTesting = true;
+      this.feedback = null;
+      try {
+        const resp = await fetch('/settings/admin/backups/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.config),
+        });
+        const body = await resp.json().catch(() => ({}));
+        this.feedback = { ok: Boolean(body.ok), message: body.message || body.detail || 'Test completed.' };
+      } catch (e) {
+        this.feedback = { ok: false, message: 'Network error: ' + e };
+      } finally {
+        this.isTesting = false;
+      }
+    },
+
+    async triggerBackupNow() {
+      this.isRunning = true;
+      this.feedback = null;
+      try {
+        const resp = await fetch('/settings/admin/backups/run', { method: 'POST' });
+        const body = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+          this.feedback = { ok: true, message: 'Backup job triggered (' + (body.id || 'started') + ').' };
+          await this.refreshStatus();
+        } else {
+          this.feedback = { ok: false, message: body.detail || body.error || 'Failed to trigger backup.' };
+        }
+      } catch (e) {
+        this.feedback = { ok: false, message: 'Network error: ' + e };
+      } finally {
+        this.isRunning = false;
       }
     }
   }));

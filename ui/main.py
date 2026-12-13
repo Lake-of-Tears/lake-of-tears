@@ -4140,6 +4140,13 @@ async def settings_admin_get(request: Request):
             "all_scopes": all_scopes,
             "vault_error": request.query_params.get("vault_error"),
             "services_overview": services_overview,
+            "backup_status": _backend_get("/api/admin/backups/status", token) or {
+                "state": "not_configured",
+                "state_message": "Offsite backups are not configured.",
+                "destination_summary": "",
+                "config": {"enabled": False, "provider": "s3", "schedule": "0 4 * * *", "retention_days": 30, "include": ["postgres", "datalake", "workspaces"], "destination": {}},
+                "history": [],
+            },
             "saved": request.query_params.get("saved"),
             "settings_error": request.query_params.get("settings_error"),
         },
@@ -4478,6 +4485,78 @@ async def settings_admin_vault_provider_test(request: Request, provider: str):
         return JSONResponse(
             {"success": False, "message": f"Connection error: {exc}"}, status_code=502
         )
+
+
+@app.get("/settings/admin/backups/status")
+async def settings_admin_backups_status(request: Request):
+    """Proxy endpoint to retrieve pluggable backup status & config."""
+    user = request.state.user
+    if not user or user.get("role") != "superadmin":
+        return JSONResponse({"error": "Superadmin access required"}, status_code=403)
+    token = request.cookies.get("lake_token")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        with httpx.Client(timeout=15) as client:
+            resp = client.get(f"{BACKEND_URL}/api/admin/backups/status", headers=headers)
+            return JSONResponse(resp.json(), status_code=resp.status_code)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@app.put("/settings/admin/backups/config")
+async def settings_admin_backups_save(request: Request):
+    """Proxy endpoint to save pluggable backup configuration."""
+    user = request.state.user
+    if not user or user.get("role") != "superadmin":
+        return JSONResponse({"error": "Superadmin access required"}, status_code=403)
+    token = request.cookies.get("lake_token")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        with httpx.Client(timeout=30) as client:
+            resp = client.put(f"{BACKEND_URL}/api/admin/backups/config", headers=headers, json=body)
+            return JSONResponse(resp.json(), status_code=resp.status_code)
+    except Exception as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+
+
+@app.post("/settings/admin/backups/test")
+async def settings_admin_backups_test(request: Request):
+    """Proxy endpoint to test backup destination connectivity."""
+    user = request.state.user
+    if not user or user.get("role") != "superadmin":
+        return JSONResponse({"error": "Superadmin access required"}, status_code=403)
+    token = request.cookies.get("lake_token")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        with httpx.Client(timeout=30) as client:
+            resp = client.post(f"{BACKEND_URL}/api/admin/backups/test", headers=headers, json=body)
+            return JSONResponse(resp.json(), status_code=resp.status_code)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=502)
+
+
+@app.post("/settings/admin/backups/run")
+async def settings_admin_backups_run(request: Request):
+    """Proxy endpoint to trigger an immediate on-demand backup Job."""
+    user = request.state.user
+    if not user or user.get("role") != "superadmin":
+        return JSONResponse({"error": "Superadmin access required"}, status_code=403)
+    token = request.cookies.get("lake_token")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        with httpx.Client(timeout=30) as client:
+            resp = client.post(f"{BACKEND_URL}/api/admin/backups/run", headers=headers)
+            return JSONResponse(resp.json(), status_code=resp.status_code)
+    except Exception as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=502)
 
 
 @app.get("/settings/admin/services")

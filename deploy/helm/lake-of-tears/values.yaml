@@ -514,3 +514,15 @@ ingress:
   #       - lake.example.com
   #       - minio.example.com
   #       - minio-api.example.com
+
+# ── Pluggable Scheduled Offsite Backups (#567) ───────────────────────────────
+backup:
+  enabled: false
+  schedule: "0 4 * * *"
+  retentionDays: 30
+  image: "rclone/rclone:latest"
+  existingSecret: "lot-backup-credentials"
+  include:
+    - postgres
+    - datalake
+    - workspaces

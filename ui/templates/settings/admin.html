@@ -82,6 +82,21 @@
       <span class="text-[10px] px-1.5 py-0.2 rounded bg-blue-950/60 text-blue-300 border border-blue-800/40">{{ all_scopes | length }}</span>
       {% endif %}
     </a>
+    <a href="#backups" @click.prevent="switchTab('backups')" onclick="switchAdminTab('backups')" id="admin-tab-btn-backups"
+      :class="tabClass('backups')"
+      class="admin-tab-btn flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap border-transparent text-gray-400 hover:text-gray-200">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+      </svg>
+      Backups &amp; DR
+      {% if backup_status and backup_status.state == 'healthy' %}
+      <span class="w-2 h-2 rounded-full bg-emerald-400" title="Backups healthy"></span>
+      {% elif backup_status and backup_status.state == 'not_configured' %}
+      <span class="w-2 h-2 rounded-full bg-red-400" title="Backups not configured"></span>
+      {% else %}
+      <span class="w-2 h-2 rounded-full bg-amber-400" title="Backups attention needed"></span>
+      {% endif %}
+    </a>
     <a href="#platform" @click.prevent="switchTab('platform')" onclick="switchAdminTab('platform')" id="admin-tab-btn-platform"
       :class="tabClass('platform')"
       class="admin-tab-btn flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap border-transparent text-gray-400 hover:text-gray-200">
@@ -1428,6 +1443,299 @@
       {% endif %}
     </div>
   </div>
+
+  <!-- ========================================================================= -->
+  <!-- TAB 6: PLUGGABLE SCHEDULED BACKUPS & DISASTER RECOVERY (#567)             -->
+  <!-- ========================================================================= -->
+  <div id="admin-panel-backups"
+       x-data="backupManager({{ backup_status | tojson }})"
+       class="admin-panel hidden space-y-6">
+
+    <!-- Always-Visible Health Status Banner -->
+    <div class="rounded-lg border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+         :class="{
+           'bg-emerald-950/30 border-emerald-800/60 text-emerald-300': state === 'healthy',
+           'bg-red-950/40 border-red-800/60 text-red-300': state === 'not_configured' || state === 'failing',
+           'bg-amber-950/40 border-amber-800/60 text-amber-300': state === 'stale'
+         }">
+      <div class="space-y-1">
+        <div class="flex items-center gap-2 text-sm font-semibold">
+          <span class="uppercase text-[10px] px-2 py-0.5 rounded font-mono"
+                :class="{
+                  'bg-emerald-900/70 text-emerald-200': state === 'healthy',
+                  'bg-red-900/70 text-red-200': state === 'not_configured' || state === 'failing',
+                  'bg-amber-900/70 text-amber-200': state === 'stale'
+                }"
+                x-text="state.replace('_', ' ')"></span>
+          <span x-text="destinationSummary || 'No destination configured'"></span>
+        </div>
+        <p class="text-xs opacity-90" x-text="stateMessage"></p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" @click="testConnection()" :disabled="isTesting"
+          class="text-xs px-3 py-1.5 rounded-md border border-white/15 bg-white/5 hover:bg-white/10 text-gray-100 transition-colors disabled:opacity-50">
+          <span x-text="isTesting ? 'Testing…' : 'Test Connection'"></span>
+        </button>
+        <button type="button" @click="triggerBackupNow()" :disabled="isRunning || !config.enabled"
+          class="text-xs px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors disabled:opacity-40">
+          <span x-text="isRunning ? 'Starting…' : 'Back Up Now'"></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Feedback Alert -->
+    <template x-if="feedback">
+      <div class="rounded-md border px-4 py-2.5 text-xs"
+           :class="feedback.ok ? 'bg-emerald-950/40 border-emerald-800/60 text-emerald-300' : 'bg-red-950/40 border-red-800/60 text-red-300'"
+           x-text="feedback.message"></div>
+    </template>
+
+    <!-- Backup Configuration Card -->
+    <div class="card p-6 space-y-6">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-gray-100">Pluggable Offsite Backups</h2>
+          <p class="text-xs text-gray-400 mt-0.5">Configure scheduled Iceberg-safe backups (PostgreSQL dump first, then incremental MinIO &amp; workspace PVC sync) to S3, Cloudflare R2, GCS, Azure Blob, SFTP, or Local PVC.</p>
+        </div>
+        <label class="inline-flex items-center gap-2 text-xs font-medium text-gray-200 cursor-pointer">
+          <input type="checkbox" x-model="config.enabled" class="rounded border-gray-600 bg-gray-800 text-blue-500" />
+          <span>Enable Scheduled Backups</span>
+        </label>
+      </div>
+
+      <!-- Provider Selector -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        <template x-for="p in [
+          {id:'s3', label:'AWS S3'},
+          {id:'r2', label:'Cloudflare R2'},
+          {id:'gcs', label:'Google GCS'},
+          {id:'azure', label:'Azure Blob'},
+          {id:'sftp', label:'SFTP / SSH'},
+          {id:'local', label:'Local PVC'}
+        ]" :key="p.id">
+          <button type="button" @click="config.provider = p.id"
+            class="px-3 py-2 rounded-md border text-xs font-medium transition-colors text-center"
+            :class="config.provider === p.id ? 'bg-blue-600/20 border-blue-500 text-blue-300' : 'bg-white/[0.02] border-white/[0.08] text-gray-400 hover:text-gray-200'">
+            <span x-text="p.label"></span>
+          </button>
+        </template>
+      </div>
+
+      <!-- Provider-Specific Fields -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <!-- AWS S3 / S3-Compatible -->
+        <template x-if="config.provider === 's3'">
+          <div class="contents">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">S3 Bucket Name</label>
+              <input type="text" x-model="config.destination.bucket" placeholder="lake-of-tears-prod-backups" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Region</label>
+              <input type="text" x-model="config.destination.region" placeholder="us-east-1" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Custom Endpoint (optional, for MinIO / Wasabi / B2 / Hetzner)</label>
+              <input type="url" x-model="config.destination.endpoint" placeholder="https://s3.us-east-1.amazonaws.com" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Prefix (optional)</label>
+              <input type="text" x-model="config.destination.prefix" placeholder="prod" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Access Key ID</label>
+              <input type="text" x-model="config.destination.access_key_id" placeholder="AKIA..." class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Secret Access Key</label>
+              <input type="password" x-model="config.destination.secret_access_key" placeholder="••••••••" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+          </div>
+        </template>
+
+        <!-- Cloudflare R2 -->
+        <template x-if="config.provider === 'r2'">
+          <div class="contents">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Cloudflare Account ID</label>
+              <input type="text" x-model="config.destination.account_id" placeholder="32-char account ID" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">R2 Bucket Name</label>
+              <input type="text" x-model="config.destination.bucket" placeholder="lake-of-tears-prod" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">R2 Access Key ID</label>
+              <input type="text" x-model="config.destination.access_key_id" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">R2 Secret Access Key</label>
+              <input type="password" x-model="config.destination.secret_access_key" placeholder="••••••••" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+          </div>
+        </template>
+
+        <!-- Google Cloud Storage -->
+        <template x-if="config.provider === 'gcs'">
+          <div class="contents">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">GCS Bucket Name</label>
+              <input type="text" x-model="config.destination.bucket" placeholder="lake-of-tears-backups" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">GCP Project Number (optional)</label>
+              <input type="text" x-model="config.destination.project_number" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div class="md:col-span-2">
+              <label class="block text-xs text-gray-400 mb-1">Service Account JSON</label>
+              <textarea rows="3" x-model="config.destination.service_account_json" placeholder='{"type": "service_account", ...}' class="w-full input-dark text-xs px-3 py-2 rounded font-mono"></textarea>
+            </div>
+          </div>
+        </template>
+
+        <!-- Azure Blob Storage -->
+        <template x-if="config.provider === 'azure'">
+          <div class="contents">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Storage Account Name</label>
+              <input type="text" x-model="config.destination.account_name" placeholder="lakeoftearsbackups" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Blob Container</label>
+              <input type="text" x-model="config.destination.container" placeholder="backups" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Account Key</label>
+              <input type="password" x-model="config.destination.account_key" placeholder="••••••••" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Or SAS URL (optional)</label>
+              <input type="password" x-model="config.destination.sas_url" placeholder="https://..." class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+          </div>
+        </template>
+
+        <!-- SFTP / SSH -->
+        <template x-if="config.provider === 'sftp'">
+          <div class="contents">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">SFTP Host</label>
+              <input type="text" x-model="config.destination.host" placeholder="u123456.your-storagebox.de" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Port</label>
+              <input type="number" x-model.number="config.destination.port" placeholder="22" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Username</label>
+              <input type="text" x-model="config.destination.user" placeholder="backup" class="w-full input-dark text-xs px-3 py-2 rounded" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Remote Path</label>
+              <input type="text" x-model="config.destination.path" placeholder="/backups/lake-of-tears" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Password (optional if using SSH key)</label>
+              <input type="password" x-model="config.destination.password" placeholder="••••••••" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Private SSH Key PEM (optional)</label>
+              <textarea rows="2" x-model="config.destination.ssh_key" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" class="w-full input-dark text-xs px-3 py-2 rounded font-mono"></textarea>
+            </div>
+          </div>
+        </template>
+
+        <!-- Local PVC / NFS -->
+        <template x-if="config.provider === 'local'">
+          <div class="md:col-span-2">
+            <label class="block text-xs text-gray-400 mb-1">Local Mount Path (PVC / NFS)</label>
+            <input type="text" x-model="config.destination.path" placeholder="/mnt/backups/lake-of-tears" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+          </div>
+        </template>
+      </div>
+
+      <!-- Schedule, Retention, Scope & Encryption -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-white/[0.06]">
+        <div>
+          <label class="block text-xs text-gray-400 mb-1">Cron Schedule (UTC)</label>
+          <input type="text" x-model="config.schedule" placeholder="0 4 * * *" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+        </div>
+        <div>
+          <label class="block text-xs text-gray-400 mb-1">Retention (Days)</label>
+          <input type="number" min="1" max="3650" x-model.number="config.retention_days" class="w-full input-dark text-xs px-3 py-2 rounded font-mono" />
+        </div>
+        <div>
+          <label class="block text-xs text-gray-400 mb-1">Included Components</label>
+          <div class="flex flex-wrap gap-3 pt-1.5 text-xs text-gray-300">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" :checked="config.include.includes('postgres')" @change="toggleInclude('postgres')" />
+              <span>Postgres</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" :checked="config.include.includes('datalake')" @change="toggleInclude('datalake')" />
+              <span>MinIO Lake</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" :checked="config.include.includes('workspaces')" @change="toggleInclude('workspaces')" />
+              <span>PVCs</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
+        <div class="flex items-center gap-3">
+          <label class="inline-flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+            <input type="checkbox" x-model="config.encryption_enabled" />
+            <span>Client-Side Encryption (rclone crypt)</span>
+          </label>
+          <input x-show="config.encryption_enabled" type="password" x-model="config.encryption_password" placeholder="Encryption passphrase" class="input-dark text-xs px-3 py-1.5 rounded font-mono" />
+        </div>
+        <button type="button" @click="saveConfig()" :disabled="isSaving"
+          class="text-xs px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition-colors disabled:opacity-50">
+          <span x-text="isSaving ? 'Saving…' : 'Save Backup Configuration'"></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Recent Backup Runs -->
+    <div class="card p-6 space-y-3">
+      <h3 class="text-sm font-semibold text-gray-100">Recent Backup Runs</h3>
+      <template x-if="!history.length">
+        <p class="text-xs text-gray-500">No backup runs recorded yet. Save a destination and click <strong>Back Up Now</strong> to run your first snapshot.</p>
+      </template>
+      <template x-if="history.length">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="text-gray-500 border-b border-white/[0.06]">
+              <tr>
+                <th class="py-2 pr-4">Run ID</th>
+                <th class="py-2 pr-4">Started (UTC)</th>
+                <th class="py-2 pr-4">Provider</th>
+                <th class="py-2 pr-4">Destination</th>
+                <th class="py-2">Status</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-white/[0.04]">
+              <template x-for="run in history" :key="run.id">
+                <tr>
+                  <td class="py-2 pr-4 font-mono text-gray-300" x-text="run.id"></td>
+                  <td class="py-2 pr-4 text-gray-400" x-text="run.started_at"></td>
+                  <td class="py-2 pr-4 uppercase font-mono text-gray-300" x-text="run.provider"></td>
+                  <td class="py-2 pr-4 font-mono text-gray-400" x-text="run.destination"></td>
+                  <td class="py-2">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono uppercase"
+                          :class="run.status === 'success' ? 'bg-emerald-950/60 text-emerald-300' : (run.status === 'failed' ? 'bg-red-950/60 text-red-300' : 'bg-blue-950/60 text-blue-300')"
+                          x-text="run.status"></span>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </div>
+  </div>
 </div>
 
 <!-- ========================================================================= -->
@@ -1652,7 +1960,7 @@
 // =============================================================================
 // TAB NAVIGATION SYSTEM
 // =============================================================================
-const ADMIN_TABS = ['services', 'users', 'workspaces', 'vaults', 'platform'];
+const ADMIN_TABS = ['services', 'users', 'workspaces', 'vaults', 'backups', 'platform'];
 
 function switchAdminTab(tabName) {
   if (!ADMIN_TABS.includes(tabName)) {
