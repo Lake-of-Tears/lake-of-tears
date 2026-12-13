@@ -600,7 +600,17 @@ document.addEventListener('alpine:init', () => {
     }
   }));
 
-  Alpine.data('backupManager', (initial = {}) => ({
+  Alpine.data('backupManager', (initialArg = null) => {
+    let initial = initialArg;
+    if (!initial) {
+      try {
+        const el = document.getElementById('lot-backup-status-data');
+        initial = el ? JSON.parse(el.textContent || '{}') : {};
+      } catch (_) {
+        initial = {};
+      }
+    }
+    return {
     state: initial.state || 'not_configured',
     stateMessage: initial.state_message || 'Offsite backups are not configured.',
     destinationSummary: initial.destination_summary || '',
@@ -717,5 +727,6 @@ document.addEventListener('alpine:init', () => {
         this.isRunning = false;
       }
     }
-  }));
+    };
+  });
 });

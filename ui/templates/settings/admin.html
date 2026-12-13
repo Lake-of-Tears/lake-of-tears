@@ -1447,8 +1447,9 @@
   <!-- ========================================================================= -->
   <!-- TAB 6: PLUGGABLE SCHEDULED BACKUPS & DISASTER RECOVERY (#567)             -->
   <!-- ========================================================================= -->
+  <script type="application/json" id="lot-backup-status-data">{{ backup_status | tojson }}</script>
   <div id="admin-panel-backups"
-       x-data="backupManager({{ backup_status | tojson }})"
+       x-data="backupManager()"
        class="admin-panel hidden space-y-6">
 
     <!-- Always-Visible Health Status Banner -->
