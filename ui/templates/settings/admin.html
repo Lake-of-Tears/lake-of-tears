@@ -2,7 +2,7 @@
 {% block title %}Admin Panel — Lake of Tears{% endblock %}
 
 {% block head %}
-<script src="/static/js/controllers/admin.js"></script>
+<script src="/static/js/controllers/admin.js?v=567"></script>
 <style>
   html[data-theme="light"] .admin-tab-btn.border-transparent {
     color: var(--text-secondary) !important;
@@ -2008,6 +2008,8 @@ window.addEventListener('DOMContentLoaded', () => {
     switchAdminTab('workspaces');
   } else if (target === 'vault-settings' || target === 'vaults') {
     switchAdminTab('vaults');
+  } else if (target === 'backups' || target === 'backup-settings') {
+    switchAdminTab('backups');
   } else if (target === 'platform' || target === 'settings' || target === 'auth-settings' || target === 'ai-settings') {
     switchAdminTab('platform');
   } else {
