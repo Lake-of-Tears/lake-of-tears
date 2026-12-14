@@ -1,0 +1,99 @@
+{{- if and .Values.backup .Values.backup.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: lot-offsite-backup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lake-of-tears.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ .Values.backup.schedule | default "0 4 * * *" | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: backup-agent
+              image: {{ .Values.backup.image | default "rclone/rclone:latest" }}
+              envFrom:
+                - secretRef:
+                    name: {{ .Values.backup.existingSecret | default "lot-backup-credentials" }}
+              env:
+                - name: PGHOST
+                  value: "{{ include "lake-of-tears.fullname" . }}-postgres"
+                - name: PGUSER
+                  value: {{ .Values.postgres.auth.username | default "lake_auth" | quote }}
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "lake-of-tears.fullname" . }}-credentials
+                      key: postgresAuthPassword
+                - name: MINIO_ROOT_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "lake-of-tears.fullname" . }}-credentials
+                      key: MINIO_ROOT_USER
+                - name: MINIO_ROOT_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "lake-of-tears.fullname" . }}-credentials
+                      key: MINIO_ROOT_PASSWORD
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  apk add --no-cache postgresql-client tar gzip coreutils >/dev/null
+                  STAMP=$(date -u +%Y-%m-%dT%H%M%SZ)
+                  DEST="${BACKUP_REMOTE:?BACKUP_REMOTE must be set in lot-backup-credentials}"
+                  RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
+                  export RCLONE_S3_NO_CHECK_BUCKET=true
+                  export RCLONE_CONFIG_MINIO_TYPE=s3
+                  export RCLONE_CONFIG_MINIO_PROVIDER=Minio
+                  export RCLONE_CONFIG_MINIO_ACCESS_KEY_ID="$MINIO_ROOT_USER"
+                  export RCLONE_CONFIG_MINIO_SECRET_ACCESS_KEY="$MINIO_ROOT_PASSWORD"
+                  export RCLONE_CONFIG_MINIO_ENDPOINT="http://{{ include "lake-of-tears.fullname" . }}-minio:9000"
+
+                  pg_dumpall --clean --if-exists | gzip -9 > "/tmp/pg_dumpall_${STAMP}.sql.gz"
+                  rclone copyto "/tmp/pg_dumpall_${STAMP}.sql.gz" "${DEST}/db_backups/pg_dumpall_${STAMP}.sql.gz"
+                  rm -f "/tmp/pg_dumpall_${STAMP}.sql.gz"
+
+                  for bucket in datalake raw analytics workspaces; do
+                    if rclone lsd "minio:${bucket}" >/dev/null 2>&1; then
+                      rclone sync "minio:${bucket}" "${DEST}/datalake/${bucket}" --fast-list --transfers 8 --checkers 16
+                    fi
+                  done
+
+                  tar -czf "/tmp/workspaces_pvcs_${STAMP}.tar.gz" -C /mnt/pvcs .
+                  rclone copyto "/tmp/workspaces_pvcs_${STAMP}.tar.gz" "${DEST}/pvcs/workspaces_pvcs_${STAMP}.tar.gz"
+                  rm -f "/tmp/workspaces_pvcs_${STAMP}.tar.gz"
+
+                  rclone delete "${DEST}/db_backups/" --min-age "${RETENTION_DAYS}d" || true
+                  rclone delete "${DEST}/pvcs/" --min-age "${RETENTION_DAYS}d" || true
+              volumeMounts:
+                - name: jupyter-home
+                  mountPath: /mnt/pvcs/jupyter
+                  readOnly: true
+                - name: superset-home
+                  mountPath: /mnt/pvcs/superset
+                  readOnly: true
+                - name: airflow-home
+                  mountPath: /mnt/pvcs/airflow-dags
+                  subPath: dags
+                  readOnly: true
+          volumes:
+            - name: jupyter-home
+              persistentVolumeClaim:
+                claimName: {{ include "lake-of-tears.fullname" . }}-jupyter-home
+            - name: superset-home
+              persistentVolumeClaim:
+                claimName: {{ include "lake-of-tears.fullname" . }}-superset-home
+            - name: airflow-home
+              persistentVolumeClaim:
+                claimName: {{ include "lake-of-tears.fullname" . }}-airflow-home
+{{- end }}

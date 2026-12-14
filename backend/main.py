@@ -109,6 +109,7 @@ try:
     from bundles.router import router as bundles_router
 except ImportError:
     from backend.bundles.router import router as bundles_router
+from backup_admin_router import router as backup_admin_router
 from schemas import (
     AddMemberRequest,
     AnomalyDetectRequest,
@@ -244,6 +245,7 @@ app.include_router(ai_admin_router, prefix="/api/admin/ai-provider", tags=["ai-a
 app.include_router(vault_admin_router, prefix="/api/admin/vault-providers", tags=["vault-admin"])
 app.include_router(vault_admin_router, prefix="/api/admin/vaults", tags=["vault-admin"])
 app.include_router(services_admin_router, prefix="/api/admin/services", tags=["services-admin"])
+app.include_router(backup_admin_router, prefix="/api/admin/backups", tags=["backup-admin"])
 app.include_router(cluster_router, prefix="/api/v1/cluster", tags=["cluster"])
 app.include_router(cluster_router, prefix="/api/cluster", tags=["cluster"])
 app.include_router(secrets_router, prefix="/api/v1/secrets", tags=["secrets"])

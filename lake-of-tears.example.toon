@@ -201,3 +201,10 @@ shopify:
 
 hubspot:
   accessToken: ""
+
+# ── Pluggable Scheduled Offsite Backups (S3, R2, GCS, Azure, SFTP, Local) ────
+backup:
+  enabled: false
+  schedule: "0 4 * * *"
+  retentionDays: 30
+  existingSecret: "lot-backup-credentials"
