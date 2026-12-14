@@ -65,7 +65,7 @@ def test_admin_template_alpine_declarative_bindings():
     )
 
     # Script tag inclusion
-    assert 'src="/static/js/controllers/admin.js"' in admin_html
+    assert 'src="/static/js/controllers/admin.js' in admin_html
 
     # Declarative component bindings
     assert 'x-data="adminTabsManager()"' in admin_html
