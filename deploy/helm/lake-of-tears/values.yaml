@@ -402,10 +402,13 @@ backend:
       cpu: "500m"
       memory: "512Mi"
 
+  # Shares fsGroup 50000 with the airflow-home PVC so backend (uid 10001) can
+  # write generated pipeline/bundle DAG files into /opt/airflow/dags.
   podSecurityContext:
     runAsNonRoot: true
     runAsUser: 10001
     runAsGroup: 10001
+    fsGroup: 50000
     seccompProfile:
       type: RuntimeDefault
 
