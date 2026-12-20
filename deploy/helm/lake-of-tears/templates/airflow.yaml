@@ -290,6 +290,7 @@ spec:
           args:
             - |
               mkdir -p /opt/airflow/dags /opt/airflow/logs /opt/airflow/notebooks
+              chmod 2775 /opt/airflow/dags /opt/airflow/notebooks 2>/dev/null || true
               rm -f /opt/airflow/airflow-webserver.pid
               exec airflow webserver
           env:
@@ -371,6 +372,7 @@ spec:
             - |
               set -e
               mkdir -p /opt/airflow/dags /opt/airflow/logs /opt/airflow/notebooks
+              chmod 2775 /opt/airflow/dags /opt/airflow/notebooks 2>/dev/null || true
               echo "Running Airflow database migrations..."
               airflow db migrate
               echo "Ensuring Airflow admin user exists..."
@@ -406,6 +408,7 @@ spec:
           args:
             - |
               mkdir -p /opt/airflow/dags /opt/airflow/logs /opt/airflow/notebooks
+              chmod 2775 /opt/airflow/dags /opt/airflow/notebooks 2>/dev/null || true
               (
                 sleep 10
                 airflow dags unpause refresh_catalog_schemas 2>/dev/null || true

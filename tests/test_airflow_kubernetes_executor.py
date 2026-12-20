@@ -231,3 +231,33 @@ def test_k8s_service_manager_supports_split_airflow_deployments():
         )
         # Legacy 'airflow' alias resolves cleanly to webserver when split
         assert mgr._resolve_deployment_name("airflow") == "lake-of-tears-airflow-webserver"
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm binary not found")
+def test_backend_and_airflow_share_dags_pvc_group_permissions():
+    """Backend (uid 10001) and Airflow (uid 50000) must share fsGroup 50000 and
+    keep /opt/airflow/dags group-writable with setgid (2775) on fresh PVCs."""
+    docs = _render_helm()
+    deployments = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "Deployment"}
+
+    backend_pod = deployments["lake-of-tears-backend"]["spec"]["template"]["spec"]
+    sched_pod = deployments["lake-of-tears-airflow-scheduler"]["spec"]["template"]["spec"]
+    web_pod = deployments["lake-of-tears-airflow-webserver"]["spec"]["template"]["spec"]
+
+    # Both backend and Airflow share fsGroup 50000 while running as non-root
+    assert backend_pod["securityContext"]["runAsNonRoot"] is True
+    assert backend_pod["securityContext"]["runAsUser"] == 10001
+    assert backend_pod["securityContext"]["fsGroup"] == 50000
+    assert sched_pod["securityContext"]["fsGroup"] == 50000
+    assert web_pod["securityContext"]["fsGroup"] == 50000
+
+    # Airflow init/startup ensures /opt/airflow/dags and /opt/airflow/notebooks are 2775
+    sched_inits = {c["name"]: c for c in sched_pod.get("initContainers", [])}
+    for container in (
+        sched_inits["airflow-db-init"],
+        sched_pod["containers"][0],
+        web_pod["containers"][0],
+    ):
+        script = container["args"][0]
+        assert "chmod 2775 /opt/airflow/dags /opt/airflow/notebooks" in script
+        assert "777" not in script
