@@ -13,11 +13,18 @@ Policies live per table in `iceberg_tables.maintenance["policy"]`; the nightly
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
+import resource
+import sys
+import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
+import pyarrow as pa
 from iceberg_catalog import load_iceberg_table
 from iceberg_writer import sort_arrow, table_sort_by
 from models import CatalogTable
@@ -31,13 +38,175 @@ from sqlalchemy.orm.attributes import flag_modified
 
 logger = logging.getLogger("lake.backend.iceberg.maintenance")
 
+DEFAULT_MAX_CONCURRENCY = 1
+DEFAULT_MAX_REWRITE_MB = 256
+DEFAULT_MAX_RSS_FALLBACK_MB = 1536.0
+DEFAULT_CGROUP_RSS_FRACTION = 0.75
+_CGROUP_UNLIMITED_THRESHOLD = 1 << 50
+
+
+def _max_concurrency() -> int:
+    raw = os.getenv("ICEBERG_MAINTENANCE_MAX_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value >= 1:
+                return value
+        except ValueError:
+            pass
+        logger.warning(
+            "Invalid ICEBERG_MAINTENANCE_MAX_CONCURRENCY=%r; using default %d",
+            raw,
+            DEFAULT_MAX_CONCURRENCY,
+        )
+    return DEFAULT_MAX_CONCURRENCY
+
+
+def _default_max_rewrite_mb() -> int:
+    raw = os.getenv("ICEBERG_MAINTENANCE_DEFAULT_MAX_REWRITE_MB", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+        logger.warning(
+            "Invalid ICEBERG_MAINTENANCE_DEFAULT_MAX_REWRITE_MB=%r; using default %d",
+            raw,
+            DEFAULT_MAX_REWRITE_MB,
+        )
+    return DEFAULT_MAX_REWRITE_MB
+
+
+def _cgroup_memory_limit_mb() -> float | None:
+    """Detect container cgroup memory limit (v2 or v1) in MiB, or None if unbounded."""
+    candidates = (
+        Path("/sys/fs/cgroup/memory.max"),
+        Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+    )
+    for path in candidates:
+        try:
+            raw = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not raw or raw == "max":
+            continue
+        try:
+            limit_bytes = int(raw)
+        except ValueError:
+            continue
+        if 0 < limit_bytes < _CGROUP_UNLIMITED_THRESHOLD:
+            return limit_bytes / (1024 * 1024)
+    return None
+
+
+def _max_rss_mb() -> float:
+    """Soft RSS ceiling in MiB: env override -> ~75% of cgroup limit -> 1536 MiB fallback."""
+    raw = os.getenv("ICEBERG_MAINTENANCE_MAX_RSS_MB", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+        logger.warning(
+            "Invalid ICEBERG_MAINTENANCE_MAX_RSS_MB=%r; using automatic ceiling",
+            raw,
+        )
+    cgroup_mb = _cgroup_memory_limit_mb()
+    if cgroup_mb is not None:
+        return round(cgroup_mb * DEFAULT_CGROUP_RSS_FRACTION, 1)
+    return DEFAULT_MAX_RSS_FALLBACK_MB
+
+
+def _current_rss_mb() -> float:
+    """Return current process resident set size in MiB (falls back to rusage peak RSS)."""
+    try:
+        parts = Path("/proc/self/statm").read_text(encoding="utf-8").split()
+        if len(parts) >= 2:
+            pages = int(parts[1])
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            return (pages * page_size) / (1024 * 1024)
+    except (OSError, ValueError, AttributeError):
+        pass
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        return rss / (1024 * 1024)
+    return rss / 1024.0
+
+
+def _arrow_allocated_mb() -> float:
+    try:
+        return pa.default_memory_pool().bytes_allocated() / (1024 * 1024)
+    except Exception:
+        return 0.0
+
+
+def _release_memory() -> None:
+    """Collect cyclic Python objects and return unused PyArrow buffers to the OS."""
+    gc.collect()
+    try:
+        pa.default_memory_pool().release_unused()
+    except Exception as exc:
+        logger.debug("PyArrow memory pool release_unused failed: %s", exc)
+
+
+def _rss_exceeds_ceiling(rss_mb: float | None = None) -> tuple[bool, float, float]:
+    current = _current_rss_mb() if rss_mb is None else rss_mb
+    ceiling = _max_rss_mb()
+    return current > ceiling, current, ceiling
+
+
+_MAINTENANCE_LOCAL = threading.local()
+_MAINTENANCE_SEMAPHORE_LOCK = threading.Lock()
+_MAINTENANCE_SEMAPHORE_LIMIT: int = _max_concurrency()
+_MAINTENANCE_SEMAPHORE: threading.BoundedSemaphore = threading.BoundedSemaphore(
+    _MAINTENANCE_SEMAPHORE_LIMIT
+)
+
+
+def _get_maintenance_semaphore() -> threading.BoundedSemaphore:
+    global _MAINTENANCE_SEMAPHORE, _MAINTENANCE_SEMAPHORE_LIMIT
+    desired = _max_concurrency()
+    if desired != _MAINTENANCE_SEMAPHORE_LIMIT:
+        with _MAINTENANCE_SEMAPHORE_LOCK:
+            if desired != _MAINTENANCE_SEMAPHORE_LIMIT:
+                _MAINTENANCE_SEMAPHORE = threading.BoundedSemaphore(desired)
+                _MAINTENANCE_SEMAPHORE_LIMIT = desired
+    return _MAINTENANCE_SEMAPHORE
+
+
+@contextmanager
+def _maintenance_slot():
+    """Serialize in-process Iceberg maintenance runs via a BoundedSemaphore (re-entrant per thread)."""
+    depth = getattr(_MAINTENANCE_LOCAL, "depth", 0)
+    if depth > 0:
+        _MAINTENANCE_LOCAL.depth = depth + 1
+        try:
+            yield
+        finally:
+            _MAINTENANCE_LOCAL.depth = depth
+        return
+
+    sem = _get_maintenance_semaphore()
+    sem.acquire()
+    _MAINTENANCE_LOCAL.depth = 1
+    try:
+        yield
+    finally:
+        _MAINTENANCE_LOCAL.depth = 0
+        sem.release()
+
+
 DEFAULT_POLICY: dict[str, Any] = {
     "enabled": True,
     # Compaction
     "compaction_enabled": True,
     "compaction_min_files": 5,
     "target_file_size_mb": 128,
-    "max_rewrite_mb": 2048,
+    "max_rewrite_mb": _default_max_rewrite_mb(),
     # Snapshot expiration
     "snapshot_retention_days": 7,
     "retain_last_snapshots": 5,
@@ -47,11 +216,16 @@ DEFAULT_POLICY: dict[str, Any] = {
 _TOON_FILES = ("table.toon", "table_files.toon", "version-hint.text")
 
 
+def get_default_policy() -> dict[str, Any]:
+    return {**DEFAULT_POLICY, "max_rewrite_mb": _default_max_rewrite_mb()}
+
+
 def get_policy(row: CatalogTable, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     stored = ((row.iceberg.maintenance or {}) if row.iceberg else {}).get("policy") or {}
-    policy = {**DEFAULT_POLICY, **{k: v for k, v in stored.items() if k in DEFAULT_POLICY}}
+    defaults = get_default_policy()
+    policy = {**defaults, **{k: v for k, v in stored.items() if k in defaults}}
     for key, value in (overrides or {}).items():
-        if key in DEFAULT_POLICY and value is not None:
+        if key in defaults and value is not None:
             policy[key] = value
     return policy
 
@@ -240,77 +414,187 @@ def compact_table(
     db: Session, row: CatalogTable, overrides: dict[str, Any] | None = None, dry_run: bool = False
 ) -> dict[str, Any]:
     """Bin-pack small files. Each run is one atomic snapshot; readers are never blocked."""
-    policy = get_policy(row, overrides)
-    table = load_iceberg_table(db, row)
-    plan = plan_compaction(table, policy)
-    result: dict[str, Any] = {
-        "action": "compact",
-        "files_before": plan["data_files"],
-        "bytes_before": plan["total_bytes"],
-        "partitions_total": plan["groups"],
-        "partitions_compacted": 0,
-        "files_rewritten": 0,
-        "skipped": [],
-        "dry_run": dry_run,
-    }
-    candidates = plan["candidates"]
-    if not candidates:
-        result.update(files_after=plan["data_files"], bytes_after=plan["total_bytes"])
-        result["message"] = "Nothing to compact"
-        return result
+    with _maintenance_slot():
+        rss_before_mb = _current_rss_mb()
+        rss_peak_mb = rss_before_mb
 
-    max_bytes = int(policy["max_rewrite_mb"]) * 1024 * 1024
-    props = {"lot.source": "maintenance:compaction"}
+        def _sample_rss() -> float:
+            nonlocal rss_peak_mb
+            cur = _current_rss_mb()
+            if cur > rss_peak_mb:
+                rss_peak_mb = cur
+            return cur
 
-    if plan["whole_table"]:
-        if plan["total_bytes"] > max_bytes:
-            result["skipped"].append(
-                f"table is {plan['total_bytes']} bytes, above max_rewrite_mb={policy['max_rewrite_mb']}"
-            )
-            result.update(files_after=plan["data_files"], bytes_after=plan["total_bytes"])
-            return result
-        result["partitions_compacted"] = plan["groups"]
-        result["files_rewritten"] = plan["data_files"]
-        if not dry_run:
-            table.overwrite(
-                sort_arrow(table.scan().to_arrow(), table_sort_by(table)),
-                snapshot_properties=props,
-            )
-    else:
-        budget = max_bytes
-        chosen: list[tuple[BooleanExpression, int]] = []
-        for _key, members in sorted(candidates, key=lambda c: -len(c[1])):
-            size = sum(f.file_size_in_bytes for f in members)
-            if size > budget:
-                result["skipped"].append(
-                    f"partition of {size} bytes exceeds remaining rewrite budget"
-                )
-                continue
-            budget -= size
-            chosen.append((_partition_filter(table, members[0]), len(members)))
-        result["partitions_compacted"] = len(chosen)
-        result["files_rewritten"] = sum(n for _f, n in chosen)
-        if chosen and not dry_run:
-            with table.transaction() as txn:
-                for row_filter, _count in chosen:
-                    data = sort_arrow(
-                        table.scan(row_filter=row_filter).to_arrow(), table_sort_by(table)
+        result: dict[str, Any] = {
+            "action": "compact",
+            "files_before": 0,
+            "bytes_before": 0,
+            "partitions_total": 0,
+            "partitions_compacted": 0,
+            "files_rewritten": 0,
+            "skipped": [],
+            "dry_run": dry_run,
+        }
+        try:
+            policy = get_policy(row, overrides)
+            table = load_iceberg_table(db, row)
+            plan = plan_compaction(table, policy)
+            result["files_before"] = plan["data_files"]
+            result["bytes_before"] = plan["total_bytes"]
+            result["partitions_total"] = plan["groups"]
+            candidates = plan["candidates"]
+            if not candidates:
+                result.update(files_after=plan["data_files"], bytes_after=plan["total_bytes"])
+                result["message"] = "Nothing to compact"
+                return result
+
+            max_bytes = int(policy["max_rewrite_mb"]) * 1024 * 1024
+            props = {"lot.source": "maintenance:compaction"}
+
+            if plan["whole_table"]:
+                if plan["total_bytes"] > max_bytes:
+                    result["skipped"].append(
+                        f"table is {plan['total_bytes']} bytes, above max_rewrite_mb={policy['max_rewrite_mb']}"
                     )
-                    txn.overwrite(data, overwrite_filter=row_filter, snapshot_properties=props)
+                    result.update(files_after=plan["data_files"], bytes_after=plan["total_bytes"])
+                    return result
+                if dry_run:
+                    result["partitions_compacted"] = plan["groups"]
+                    result["files_rewritten"] = plan["data_files"]
+                else:
+                    exceeded, cur_rss, ceiling_mb = _rss_exceeds_ceiling(_sample_rss())
+                    if exceeded:
+                        reason = (
+                            f"process RSS {cur_rss:.1f} MB exceeds soft ceiling "
+                            f"{ceiling_mb:.1f} MB; skipping whole-table compaction"
+                        )
+                        logger.warning("Skipping compaction for table %s: %s", row.slug, reason)
+                        result["skipped"].append(reason)
+                        _release_memory()
+                        result.update(
+                            files_after=plan["data_files"], bytes_after=plan["total_bytes"]
+                        )
+                        return result
+                    result["partitions_compacted"] = plan["groups"]
+                    result["files_rewritten"] = plan["data_files"]
+                    data = sort_arrow(table.scan().to_arrow(), table_sort_by(table))
+                    _sample_rss()
+                    try:
+                        table.overwrite(data, snapshot_properties=props)
+                    finally:
+                        del data
+                        _release_memory()
+                        _sample_rss()
+            else:
+                budget = max_bytes
+                chosen: list[tuple[BooleanExpression, int]] = []
+                for _key, members in sorted(candidates, key=lambda c: -len(c[1])):
+                    size = sum(f.file_size_in_bytes for f in members)
+                    if size > budget:
+                        result["skipped"].append(
+                            f"partition of {size} bytes exceeds remaining rewrite budget"
+                        )
+                        continue
+                    budget -= size
+                    chosen.append((_partition_filter(table, members[0]), len(members)))
+                if dry_run or not chosen:
+                    result["partitions_compacted"] = len(chosen)
+                    result["files_rewritten"] = sum(n for _f, n in chosen)
+                else:
+                    exceeded, cur_rss, ceiling_mb = _rss_exceeds_ceiling(_sample_rss())
+                    if exceeded:
+                        reason = (
+                            f"process RSS {cur_rss:.1f} MB exceeds soft ceiling "
+                            f"{ceiling_mb:.1f} MB; skipping {len(chosen)} partition(s)"
+                        )
+                        logger.warning("Skipping compaction for table %s: %s", row.slug, reason)
+                        result["skipped"].append(reason)
+                        _release_memory()
+                    else:
+                        compacted_partitions = 0
+                        rewritten_files = 0
+                        with table.transaction() as txn:
+                            for idx, (row_filter, count) in enumerate(chosen):
+                                if idx > 0:
+                                    exceeded, cur_rss, ceiling_mb = _rss_exceeds_ceiling(
+                                        _sample_rss()
+                                    )
+                                    if exceeded:
+                                        remaining = len(chosen) - idx
+                                        reason = (
+                                            f"process RSS {cur_rss:.1f} MB exceeds soft ceiling "
+                                            f"{ceiling_mb:.1f} MB; skipping remaining "
+                                            f"{remaining} partition(s)"
+                                        )
+                                        logger.warning(
+                                            "Skipping remaining compaction for table %s: %s",
+                                            row.slug,
+                                            reason,
+                                        )
+                                        result["skipped"].append(reason)
+                                        _release_memory()
+                                        break
+                                data = sort_arrow(
+                                    table.scan(row_filter=row_filter).to_arrow(),
+                                    table_sort_by(table),
+                                )
+                                _sample_rss()
+                                try:
+                                    txn.overwrite(
+                                        data,
+                                        overwrite_filter=row_filter,
+                                        snapshot_properties=props,
+                                    )
+                                finally:
+                                    del data
+                                    _release_memory()
+                                    _sample_rss()
+                                compacted_partitions += 1
+                                rewritten_files += count
+                        result["partitions_compacted"] = compacted_partitions
+                        result["files_rewritten"] = rewritten_files
 
-    if dry_run or not result["files_rewritten"]:
-        result.update(files_after=plan["data_files"], bytes_after=plan["total_bytes"])
-        return result
+            if dry_run or not result["files_rewritten"]:
+                result.update(files_after=plan["data_files"], bytes_after=plan["total_bytes"])
+                return result
 
-    table = load_iceberg_table(db, row)
-    after = [f for f in _live_data_files(table) if f.content == DataFileContent.DATA]
-    snapshot = table.current_snapshot()
-    result.update(
-        files_after=len(after),
-        bytes_after=sum(f.file_size_in_bytes for f in after),
-        snapshot_id=str(snapshot.snapshot_id) if snapshot else None,
-    )
-    return result
+            table = load_iceberg_table(db, row)
+            after = [f for f in _live_data_files(table) if f.content == DataFileContent.DATA]
+            snapshot = table.current_snapshot()
+            result.update(
+                files_after=len(after),
+                bytes_after=sum(f.file_size_in_bytes for f in after),
+                snapshot_id=str(snapshot.snapshot_id) if snapshot else None,
+            )
+            return result
+        finally:
+            _release_memory()
+            rss_after_mb = _sample_rss()
+            rss_peak_delta_mb = round(max(0.0, rss_peak_mb - rss_before_mb), 2)
+            arrow_allocated_mb = round(_arrow_allocated_mb(), 2)
+            telemetry = {
+                "table": row.slug,
+                "dry_run": dry_run,
+                "files_rewritten": result.get("files_rewritten", 0),
+                "skipped_count": len(result.get("skipped", [])),
+                "rss_before_mb": round(rss_before_mb, 2),
+                "rss_after_mb": round(rss_after_mb, 2),
+                "rss_peak_delta_mb": rss_peak_delta_mb,
+                "arrow_allocated_mb": arrow_allocated_mb,
+            }
+            logger.info(
+                "Iceberg compact_table table=%s dry_run=%s files_rewritten=%d "
+                "rss_before_mb=%.2f rss_after_mb=%.2f rss_peak_delta_mb=%.2f "
+                "arrow_allocated_mb=%.2f",
+                row.slug,
+                dry_run,
+                telemetry["files_rewritten"],
+                telemetry["rss_before_mb"],
+                telemetry["rss_after_mb"],
+                telemetry["rss_peak_delta_mb"],
+                telemetry["arrow_allocated_mb"],
+                extra=telemetry,
+            )
 
 
 # ── Snapshot expiration ───────────────────────────────────────────────────────
@@ -433,43 +717,87 @@ def run_table_maintenance(
     force: bool = False,
 ) -> dict[str, Any]:
     """Full maintenance pass for one table: compact → expire snapshots → remove orphans."""
-    policy = get_policy(row, overrides)
-    started = datetime.now(UTC)
-    report: dict[str, Any] = {
-        "table_id": str(row.id),
-        "table": row.slug,
-        "started_at": started.isoformat(),
-        "dry_run": dry_run,
-        "status": "ok",
-        "steps": {},
-    }
-    if not policy["enabled"] and not force:
-        report["status"] = "skipped"
-        report["message"] = "Maintenance is disabled for this table"
-        return report
+    with _maintenance_slot():
+        rss_before_mb = _current_rss_mb()
+        rss_peak_mb = rss_before_mb
 
-    steps: list[tuple[str, Any]] = []
-    if policy["compaction_enabled"]:
-        steps.append(("compact", compact_table))
-    steps += [("expire_snapshots", expire_snapshots), ("remove_orphan_files", remove_orphan_files)]
-    for name, step in steps:
+        def _sample_rss() -> float:
+            nonlocal rss_peak_mb
+            cur = _current_rss_mb()
+            if cur > rss_peak_mb:
+                rss_peak_mb = cur
+            return cur
+
+        policy = get_policy(row, overrides)
+        started = datetime.now(UTC)
+        report: dict[str, Any] = {
+            "table_id": str(row.id),
+            "table": row.slug,
+            "started_at": started.isoformat(),
+            "dry_run": dry_run,
+            "status": "ok",
+            "steps": {},
+        }
         try:
-            report["steps"][name] = step(db, row, overrides, dry_run=dry_run)
-        except Exception as exc:
-            db.rollback()
-            logger.exception("Maintenance step %s failed for table %s", name, row.slug)
-            report["steps"][name] = {"action": name, "error": str(exc)}
-            report["status"] = "error"
+            if not policy["enabled"] and not force:
+                report["status"] = "skipped"
+                report["message"] = "Maintenance is disabled for this table"
+                return report
 
-    report["finished_at"] = datetime.now(UTC).isoformat()
-    if not dry_run:
-        db.refresh(row)
-        state = dict(row.iceberg.maintenance or {})
-        state["last_run"] = report
-        row.iceberg.maintenance = state
-        flag_modified(row.iceberg, "maintenance")
-        db.commit()
-    return report
+            steps: list[tuple[str, Any]] = []
+            if policy["compaction_enabled"]:
+                steps.append(("compact", compact_table))
+            steps += [
+                ("expire_snapshots", expire_snapshots),
+                ("remove_orphan_files", remove_orphan_files),
+            ]
+            for name, step in steps:
+                try:
+                    report["steps"][name] = step(db, row, overrides, dry_run=dry_run)
+                except Exception as exc:
+                    db.rollback()
+                    logger.exception("Maintenance step %s failed for table %s", name, row.slug)
+                    report["steps"][name] = {"action": name, "error": str(exc)}
+                    report["status"] = "error"
+                finally:
+                    _sample_rss()
+
+            report["finished_at"] = datetime.now(UTC).isoformat()
+            if not dry_run:
+                db.refresh(row)
+                state = dict(row.iceberg.maintenance or {})
+                state["last_run"] = report
+                row.iceberg.maintenance = state
+                flag_modified(row.iceberg, "maintenance")
+                db.commit()
+            return report
+        finally:
+            _release_memory()
+            rss_after_mb = _sample_rss()
+            rss_peak_delta_mb = round(max(0.0, rss_peak_mb - rss_before_mb), 2)
+            arrow_allocated_mb = round(_arrow_allocated_mb(), 2)
+            telemetry = {
+                "table": row.slug,
+                "status": report["status"],
+                "dry_run": dry_run,
+                "rss_before_mb": round(rss_before_mb, 2),
+                "rss_after_mb": round(rss_after_mb, 2),
+                "rss_peak_delta_mb": rss_peak_delta_mb,
+                "arrow_allocated_mb": arrow_allocated_mb,
+            }
+            logger.info(
+                "Iceberg run_table_maintenance table=%s status=%s dry_run=%s "
+                "rss_before_mb=%.2f rss_after_mb=%.2f rss_peak_delta_mb=%.2f "
+                "arrow_allocated_mb=%.2f",
+                row.slug,
+                report["status"],
+                dry_run,
+                telemetry["rss_before_mb"],
+                telemetry["rss_after_mb"],
+                telemetry["rss_peak_delta_mb"],
+                telemetry["arrow_allocated_mb"],
+                extra=telemetry,
+            )
 
 
 def list_iceberg_tables(db: Session, workspace_id: Any = None) -> list[CatalogTable]:

@@ -221,6 +221,21 @@ spec:
                 secretKeyRef:
                   name: {{ include "lake-of-tears.fullname" . }}-credentials
                   key: SUPERSET_SECRET_KEY
+            {{- $icMaxConc := dig "icebergMaintenance" "maxConcurrency" "" .Values.backend }}
+            {{- if ne (toString $icMaxConc) "" }}
+            - name: ICEBERG_MAINTENANCE_MAX_CONCURRENCY
+              value: {{ $icMaxConc | quote }}
+            {{- end }}
+            {{- $icMaxRss := dig "icebergMaintenance" "maxRssMb" "" .Values.backend }}
+            {{- if ne (toString $icMaxRss) "" }}
+            - name: ICEBERG_MAINTENANCE_MAX_RSS_MB
+              value: {{ $icMaxRss | quote }}
+            {{- end }}
+            {{- $icMaxRewrite := dig "icebergMaintenance" "defaultMaxRewriteMb" "" .Values.backend }}
+            {{- if ne (toString $icMaxRewrite) "" }}
+            - name: ICEBERG_MAINTENANCE_DEFAULT_MAX_REWRITE_MB
+              value: {{ $icMaxRewrite | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /api/health

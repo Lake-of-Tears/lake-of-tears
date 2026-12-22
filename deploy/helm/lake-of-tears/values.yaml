@@ -396,11 +396,17 @@ backend:
 
   resources:
     requests:
-      cpu: "100m"
-      memory: "256Mi"
-    limits:
-      cpu: "500m"
+      cpu: "250m"
       memory: "512Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
+  # Optional Iceberg table maintenance guardrails (empty = use backend defaults)
+  icebergMaintenance:
+    maxConcurrency: ""
+    maxRssMb: ""
+    defaultMaxRewriteMb: ""
 
   # Shares fsGroup 50000 with the airflow-home PVC so backend (uid 10001) can
   # write generated pipeline/bundle DAG files into /opt/airflow/dags.

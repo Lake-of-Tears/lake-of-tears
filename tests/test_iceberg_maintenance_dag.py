@@ -80,6 +80,8 @@ def test_dag_definition(dag):
     assert kwargs["max_active_runs"] == 1
     assert set(kwargs["params"]) == {"dry_run", "workspace", "max_parallel"}
     assert kwargs["params"]["dry_run"] is False
+    assert dag.DEFAULT_MAX_PARALLEL == 1
+    assert kwargs["params"]["max_parallel"] == 1
 
 
 def test_disabled_tables_are_skipped(dag, monkeypatch):

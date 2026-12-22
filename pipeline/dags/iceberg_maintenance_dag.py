@@ -22,7 +22,7 @@ from airflow.operators.python import PythonOperator
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://lake-of-tears-backend:8000")
 INTERNAL_PREFIX = "/api/internal/iceberg/maintenance"
-DEFAULT_MAX_PARALLEL = 4
+DEFAULT_MAX_PARALLEL = 1
 # Compaction rewrites data files, so a single table can legitimately take a long time.
 RUN_TIMEOUT_SECONDS = 3600
 LIST_TIMEOUT_SECONDS = 60

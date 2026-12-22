@@ -6,7 +6,7 @@ Many small files make every query slower: each file costs the reader at least on
 
 | Operation | What it does | Default |
 |---|---|---|
-| **Compaction** (`OPTIMIZE`) | Bin-packs small data files per partition into files near the target size, as one atomic snapshot. Readers are never blocked. | Runs when a partition has at least 5 small files; target 128 MB; rewrites at most 2 GB per run |
+| **Compaction** (`OPTIMIZE`) | Bin-packs small data files per partition into files near the target size, as one atomic snapshot. Readers are never blocked. | Runs when a partition has at least 5 small files; target 128 MB; rewrites at most 256 MB per run |
 | **Snapshot expiry** | Drops snapshots older than the retention window, always keeping the most recent ones. Time travel works back to the oldest kept snapshot. | 7 days, keeps the last 5 |
 | **Orphan cleanup** | Deletes data files no snapshot references. Files newer than the safety window are never touched, so in-flight writes are safe. | Older than 72 hours |
 
@@ -18,7 +18,7 @@ Trigger it manually in Airflow with these parameters:
 |---|---|---|
 | `dry_run` | `false` | Report what would change without changing anything |
 | `workspace` | empty | Only maintain tables in this workspace slug |
-| `max_parallel` | `4` | Tables maintained at the same time |
+| `max_parallel` | `1` | Tables maintained at the same time |
 
 ## Policy per table
 
@@ -35,7 +35,7 @@ PUT  /api/catalogs/{catalog_id}/schemas/{schema_id}/tables/{table_id}/iceberg/ma
 | `compaction_enabled` | `true` | Turn compaction off but keep expiry and cleanup |
 | `compaction_min_files` | `5` | Small files in one partition before it is compacted |
 | `target_file_size_mb` | `128` | Size compaction aims for |
-| `max_rewrite_mb` | `2048` | Upper bound on data rewritten per run |
+| `max_rewrite_mb` | `256` | Upper bound on data rewritten per run (env `ICEBERG_MAINTENANCE_DEFAULT_MAX_REWRITE_MB`) |
 | `snapshot_retention_days` | `7` | Snapshot age limit |
 | `retain_last_snapshots` | `5` | Snapshots always kept |
 | `orphan_older_than_hours` | `72` | Minimum age of an orphan before deletion |

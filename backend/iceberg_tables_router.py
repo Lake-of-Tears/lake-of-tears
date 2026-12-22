@@ -348,7 +348,7 @@ def get_maintenance(
     table = _resolve_table(db, user, ws_ctx, catalog_id, schema_id, table_id)
     return {
         "policy": iceberg_maintenance.get_policy(table),
-        "defaults": iceberg_maintenance.DEFAULT_POLICY,
+        "defaults": iceberg_maintenance.get_default_policy(),
         "last_run": (table.iceberg.maintenance or {}).get("last_run"),
     }
 
