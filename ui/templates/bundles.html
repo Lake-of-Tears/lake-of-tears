@@ -696,6 +696,11 @@
                     </a>
                   </template>
                   <template x-for="(tbl, tblIdx) in (hasResourceDetail ? [] : (selectedBundle?.resources_map?.tables || []))" :key="typeof tbl === 'object' ? (tbl.name || tblIdx) : (tbl || tblIdx)">
+                    <div class="px-3 py-2 rounded-lg bg-blue-950/40 border border-blue-500/30 text-xs font-medium text-blue-200 text-center shadow-xs">
+                      <div class="text-[9px] uppercase text-blue-400" x-text="typeof tbl === 'object' ? (tbl.format || 'Table') : 'Table'"></div>
+                      <span x-text="typeof tbl === 'object' ? (tbl.name || tbl.id) : tbl"></span>
+                    </div>
+                  </template>
                   <div x-show="!(selectedBundle?.resources_map?.tables?.length)" class="text-xs text-gray-500 italic">No explicit tables defined</div>
                 </div>
               </div>
@@ -718,6 +723,11 @@
                     </a>
                   </template>
                   <template x-for="(pip, pipIdx) in (hasResourceDetail ? [] : (selectedBundle?.resources_map?.pipelines || []))" :key="typeof pip === 'object' ? (pip.name || pipIdx) : (pip || pipIdx)">
+                    <div class="px-3 py-2 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-xs font-medium text-emerald-200 text-center shadow-xs">
+                      <div class="text-[9px] uppercase text-emerald-400">Pipeline</div>
+                      <span x-text="typeof pip === 'object' ? (pip.name || pip.id) : pip"></span>
+                    </div>
+                  </template>
                   <div x-show="!(selectedBundle?.resources_map?.pipelines?.length)" class="text-xs text-gray-500 italic">No pipelines defined</div>
                 </div>
               </div>
@@ -740,6 +750,11 @@
                     </a>
                   </template>
                   <template x-for="(dsh, dshIdx) in (hasResourceDetail ? [] : (selectedBundle?.resources_map?.dashboards || []))" :key="typeof dsh === 'object' ? (dsh.name || dsh.title || dshIdx) : (dsh || dshIdx)">
+                    <div class="px-3 py-2 rounded-lg bg-amber-950/40 border border-amber-500/30 text-xs font-medium text-amber-200 text-center shadow-xs">
+                      <div class="text-[9px] uppercase text-amber-400">Dashboard</div>
+                      <span x-text="typeof dsh === 'object' ? (dsh.name || dsh.title || dsh.id) : dsh"></span>
+                    </div>
+                  </template>
                   <div x-show="!(selectedBundle?.resources_map?.dashboards?.length)" class="text-xs text-gray-500 italic">No dashboards defined</div>
                 </div>
               </div>

@@ -476,3 +476,40 @@ def test_bundles_ui_destroyed_record_removal_and_bulk_clear():
     assert "/api/bundles/destroyed" in js
     # Drawer hides Run DAG panel for destroyed bundles
     assert "selectedBundle?.status !== 'destroyed'" in html
+
+
+def test_bundles_template_balanced_template_tags_and_live_modals():
+    """Ensure no unclosed <template> tags swallow modals into inert DocumentFragments."""
+    from html.parser import HTMLParser
+
+    html = (repo_root / "ui" / "templates" / "bundles.html").read_text(encoding="utf-8")
+
+    class _TemplateDepthParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth = 0
+            self.min_depth = 0
+            self.modal_depths: dict[str, int] = {}
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "template":
+                self.depth += 1
+            attrs_dict = dict(attrs)
+            elem_id = attrs_dict.get("id")
+            if elem_id in {"bundle-drawer", "bundle-destroy-modal", "purge-destroyed-modal"}:
+                self.modal_depths[elem_id] = self.depth
+
+        def handle_endtag(self, tag):
+            if tag == "template":
+                self.depth -= 1
+                self.min_depth = min(self.min_depth, self.depth)
+
+    parser = _TemplateDepthParser()
+    parser.feed(html)
+
+    assert parser.depth == 0, f"Unbalanced <template> tags in bundles.html (depth={parser.depth})"
+    assert parser.min_depth == 0, "Unexpected stray </template> tag in bundles.html"
+    for modal_id in ("bundle-drawer", "bundle-destroy-modal", "purge-destroyed-modal"):
+        assert (
+            parser.modal_depths.get(modal_id) == 0
+        ), f"Modal #{modal_id} must be outside <template> tags (depth={parser.modal_depths.get(modal_id)})"
