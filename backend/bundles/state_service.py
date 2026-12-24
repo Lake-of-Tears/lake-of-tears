@@ -174,6 +174,22 @@ class BundleStateService:
         return True
 
     @staticmethod
+    def delete_destroyed_bundles(db: Session, workspace_id: uuid.UUID) -> list[uuid.UUID]:
+        """Atomically delete all destroyed bundle records in a workspace."""
+        stmt = select(WorkspaceBundle).where(
+            WorkspaceBundle.workspace_id == workspace_id,
+            WorkspaceBundle.status == "destroyed",
+        )
+        destroyed = list(db.scalars(stmt).all())
+        deleted_ids: list[uuid.UUID] = []
+        for bundle in destroyed:
+            deleted_ids.append(bundle.id)
+            db.delete(bundle)
+        if deleted_ids:
+            db.flush()
+        return deleted_ids
+
+    @staticmethod
     def detect_drift(db: Session, bundle: WorkspaceBundle | uuid.UUID) -> dict[str, Any]:
         """Inspect tracked resources against live database records and identify missing assets."""
         if isinstance(bundle, uuid.UUID):

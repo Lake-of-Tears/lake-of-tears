@@ -1202,3 +1202,185 @@ def test_bundle_detail_marks_out_of_band_deleted_table_missing(
     assert by_id[gone_id]["missing"] is True
     assert by_id[gone_id]["name"] == gone_id
     assert sum(1 for r in by_id.values() if not r["missing"]) == len(by_id) - 1
+
+
+# ── #621: permanently deleting DESTROYED bundle records & bulk clear ──────────
+
+
+def test_delete_already_destroyed_bundle_hard_deletes_record_without_teardown(
+    client_admin: TestClient, test_setup: dict, db_session: Session
+):
+    """#621: DELETE on a DESTROYED bundle removes the DB row and never re-runs teardown."""
+    ws = test_setup["workspace"]
+    deployed = _deploy_sample(client_admin, ws)
+    bundle_id = deployed["id"]
+
+    # Step 1: Tear down active bundle -> moves tables to Trash and marks DESTROYED
+    first = client_admin.delete(f"/api/bundles/{bundle_id}?workspace_slug={ws.slug}")
+    assert first.status_code == 200
+    assert first.json()["status"] == "destroyed"
+
+    db_session.expire_all()
+    trashed_before = db_session.query(DeletedCatalogAsset).filter_by(asset_type="table").count()
+    assert trashed_before == 2
+    assert db_session.query(WorkspaceBundle).filter_by(id=uuid.UUID(bundle_id)).first() is not None
+
+    # Step 2a: dry_run on DESTROYED bundle must NOT remove the DB row
+    dry = client_admin.delete(f"/api/bundles/{bundle_id}?workspace_slug={ws.slug}&dry_run=true")
+    assert dry.status_code == 200
+    assert dry.json()["dry_run"] is True
+    assert dry.json()["status"] == "destroyed"
+    db_session.expire_all()
+    assert db_session.query(WorkspaceBundle).filter_by(id=uuid.UUID(bundle_id)).first() is not None
+
+    # Step 2b: DELETE on DESTROYED bundle permanently removes the DB row
+    second = client_admin.delete(f"/api/bundles/{bundle_id}?workspace_slug={ws.slug}")
+    assert second.status_code == 200
+    data = second.json()
+    assert data["status"] == "deleted"
+    assert data["purged_resources"] == {}
+
+    db_session.expire_all()
+    assert db_session.query(WorkspaceBundle).filter_by(id=uuid.UUID(bundle_id)).first() is None
+    # Trash entries remain safely intact for UNDROP recovery
+    assert (
+        db_session.query(DeletedCatalogAsset).filter_by(asset_type="table").count()
+        == trashed_before
+    )
+
+
+def test_delete_active_bundle_with_purge_record_tears_down_and_deletes_row(
+    client_admin: TestClient, test_setup: dict, db_session: Session
+):
+    """#621: purge_record=true runs full #574 teardown (Trash + created catalog) and deletes row."""
+    ws = test_setup["workspace"]
+    deployed = _deploy_sample(client_admin, ws)
+    bundle_id = deployed["id"]
+
+    resp = client_admin.delete(
+        f"/api/bundles/{bundle_id}?workspace_slug={ws.slug}&purge_record=true"
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "deleted"
+    assert len(data["purged_resources"]["tables"]) == 2
+    assert data["purged_resources"]["catalogs"] == deployed["resources_map"]["created_catalogs"]
+
+    db_session.expire_all()
+    assert db_session.query(WorkspaceBundle).filter_by(id=uuid.UUID(bundle_id)).first() is None
+    assert db_session.query(CatalogTable).count() == 0
+    assert db_session.query(DeletedCatalogAsset).filter_by(asset_type="table").count() == 2
+    cat = db_session.query(Catalog).filter_by(owner_workspace_id=ws.id, name="main_lake").first()
+    assert cat is not None and cat.deleted_at is not None
+
+
+def test_purge_destroyed_bundles_endpoint_atomic(
+    client_admin: TestClient, test_setup: dict, db_session: Session
+):
+    """#621: DELETE /api/bundles/destroyed clears only destroyed records in the workspace."""
+    ws = test_setup["workspace"]
+    other_ws = Workspace(
+        id=uuid.uuid4(), name="Other WS", slug=f"other-ws-{uuid.uuid4().hex[:6]}", status="active"
+    )
+    db_session.add(other_ws)
+    db_session.flush()
+
+    active_b = _deploy_sample(client_admin, ws)
+    # Seed two destroyed records in ws and one destroyed record in other_ws
+    d1 = WorkspaceBundle(
+        id=uuid.uuid4(),
+        workspace_id=ws.id,
+        bundle_name="old-bundle-a",
+        target="dev",
+        version="1.0.0",
+        status="destroyed",
+        manifest_snapshot={},
+        resources_map={},
+    )
+    d2 = WorkspaceBundle(
+        id=uuid.uuid4(),
+        workspace_id=ws.id,
+        bundle_name="old-bundle-b",
+        target="prod",
+        version="2.0.0",
+        status="destroyed",
+        manifest_snapshot={},
+        resources_map={},
+    )
+    d_other = WorkspaceBundle(
+        id=uuid.uuid4(),
+        workspace_id=other_ws.id,
+        bundle_name="other-destroyed",
+        target="dev",
+        version="1.0.0",
+        status="destroyed",
+        manifest_snapshot={},
+        resources_map={},
+    )
+    db_session.add_all([d1, d2, d_other])
+    db_session.commit()
+
+    # Dry run lists destroyed IDs without deleting
+    dry_resp = client_admin.delete(f"/api/bundles/destroyed?workspace_slug={ws.slug}&dry_run=true")
+    assert dry_resp.status_code == 200
+    dry_data = dry_resp.json()
+    assert dry_data["dry_run"] is True
+    assert dry_data["deleted_count"] == 2
+    assert set(dry_data["deleted_ids"]) == {str(d1.id), str(d2.id)}
+
+    # Actual purge removes both destroyed rows in ws, preserves active bundle and other workspace
+    resp = client_admin.delete(f"/api/bundles/destroyed?workspace_slug={ws.slug}")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["dry_run"] is False
+    assert data["deleted_count"] == 2
+    assert set(data["deleted_ids"]) == {str(d1.id), str(d2.id)}
+
+    db_session.expire_all()
+    assert db_session.query(WorkspaceBundle).filter_by(id=d1.id).first() is None
+    assert db_session.query(WorkspaceBundle).filter_by(id=d2.id).first() is None
+    assert (
+        db_session.query(WorkspaceBundle).filter_by(id=uuid.UUID(active_b["id"])).first()
+        is not None
+    )
+    assert db_session.query(WorkspaceBundle).filter_by(id=d_other.id).first() is not None
+
+
+def test_viewer_cannot_purge_destroyed_bundles(client_viewer: TestClient, test_setup: dict):
+    """#621: Workspace viewer role cannot call DELETE /api/bundles/destroyed."""
+    ws = test_setup["workspace"]
+    resp = client_viewer.delete(f"/api/bundles/destroyed?workspace_slug={ws.slug}")
+    assert resp.status_code == 403
+
+
+def test_pipeline_bundle_map_excludes_destroyed_bundles(test_setup: dict, db_session: Session):
+    """#621: get_bundle_pipeline_map ignores destroyed bundles so they cannot shadow active ones."""
+    from backend import pipeline_service
+
+    ws = test_setup["workspace"]
+    active = WorkspaceBundle(
+        id=uuid.uuid4(),
+        workspace_id=ws.id,
+        bundle_name="live-bundle",
+        target="dev",
+        version="2.0.0",
+        status="active",
+        manifest_snapshot={},
+        resources_map={"pipelines": ["shared_dag"]},
+    )
+    destroyed = WorkspaceBundle(
+        id=uuid.uuid4(),
+        workspace_id=ws.id,
+        bundle_name="dead-bundle",
+        target="prod",
+        version="1.0.0",
+        status="destroyed",
+        manifest_snapshot={},
+        resources_map={"pipelines": ["shared_dag", "dead_only_dag"]},
+    )
+    db_session.add_all([active, destroyed])
+    db_session.commit()
+
+    mapping = pipeline_service.get_bundle_pipeline_map(ws.id, db_session)
+    assert mapping["shared_dag"]["bundle_name"] == "live-bundle"
+    assert "dead_only_dag" not in mapping

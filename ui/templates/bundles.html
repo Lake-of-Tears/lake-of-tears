@@ -6,7 +6,7 @@
   window.CURRENT_WORKSPACE_ID = "{{ workspace.id if workspace else '' }}";
   window.USER_ROLE = "{{ my_role }}";
 </script>
-<script src="/static/js/controllers/bundles.js?v=20261108_2"></script>
+<script src="/static/js/controllers/bundles.js?v=20261224_1"></script>
 <style>
   html[data-theme="light"] #bundles-container .card {
     background-color: var(--surface-card) !important;
@@ -120,6 +120,22 @@
     </div>
 
     <div class="flex items-center gap-3 self-center">
+      {% if my_role != 'viewer' %}
+      <button
+        type="button"
+        id="btn-clear-destroyed"
+        x-show="destroyedCount > 0"
+        @click="openPurgeDestroyedModal()"
+        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 transition-colors"
+        title="Permanently remove all destroyed bundle records from this workspace"
+      >
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+        </svg>
+        <span>Clear Destroyed (<span x-text="destroyedCount"></span>)</span>
+      </button>
+      {% endif %}
+
       <!-- Count Summary -->
       <div class="text-xs text-gray-400 font-mono">
         Showing <span class="text-purple-300 font-semibold" x-text="filteredBundles.length"></span> of <span x-text="bundles.length"></span> bundles
@@ -275,11 +291,12 @@
               </svg>
             </button>
 
-            <!-- Destroy Button (Non-viewers) -->
+            <!-- Destroy / Remove Record Button (Non-viewers) -->
             {% if my_role != 'viewer' %}
             <button
               @click="openDestroyModal(b)"
-              title="Teardown bundle"
+              :title="b.status === 'destroyed' ? 'Remove bundle record' : 'Teardown bundle'"
+              :aria-label="b.status === 'destroyed' ? 'Remove bundle record' : 'Teardown bundle'"
               class="p-1 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
             >
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -345,7 +362,12 @@
               <div class="flex items-center justify-end gap-1.5">
                 <button @click.stop="openDrawer(b.id)" class="px-2.5 py-1 text-xs font-medium rounded bg-white/[0.06] hover:bg-white/[0.12] text-gray-200 transition-colors">Inspect</button>
                 {% if my_role != 'viewer' %}
-                <button @click.stop="openDestroyModal(b)" title="Teardown bundle" class="p-1 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors">
+                <button
+                  @click.stop="openDestroyModal(b)"
+                  :title="b.status === 'destroyed' ? 'Remove bundle record' : 'Teardown bundle'"
+                  :aria-label="b.status === 'destroyed' ? 'Remove bundle record' : 'Teardown bundle'"
+                  class="p-1 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
+                >
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
                   </svg>
@@ -498,7 +520,7 @@
             </div>
 
             <!-- Ad-hoc Pipeline Run Action -->
-            <div class="bg-black/30 p-4 rounded-xl border border-white/[0.06]" x-show="selectedBundle?.resources_map?.pipelines?.length > 0">
+            <div class="bg-black/30 p-4 rounded-xl border border-white/[0.06]" x-show="selectedBundle?.status !== 'destroyed' && selectedBundle?.resources_map?.pipelines?.length > 0">
               <h4 class="text-xs font-semibold text-gray-200 mb-2">Trigger Airflow Execution</h4>
               <p class="text-xs text-gray-400 mb-3">Execute the Airflow DAG generated from this bundle manifest in headless mode.</p>
               
@@ -737,7 +759,7 @@
               @click="openDestroyModal(selectedBundle)"
               class="px-3 py-1.5 text-xs font-medium rounded text-red-400 hover:bg-red-500/10 border border-red-500/30 transition-colors"
             >
-              Teardown Bundle
+              <span x-text="selectedBundle?.status === 'destroyed' ? 'Remove Record' : 'Teardown Bundle'"></span>
             </button>
           </div>
           {% endif %}
@@ -965,9 +987,10 @@
   </div>
 
   <!-- ══════════════════════════════════════════════════════════════════════════ -->
-  <!-- DESTROY / TEARDOWN CONFIRMATION MODAL                                     -->
+  <!-- DESTROY / REMOVE RECORD CONFIRMATION MODAL                                -->
   <!-- ══════════════════════════════════════════════════════════════════════════ -->
   <div
+    id="bundle-destroy-modal"
     x-show="destroyModalOpen"
     x-transition:enter="transition ease-out duration-200"
     x-transition:enter-start="opacity-0"
@@ -988,37 +1011,47 @@
           </svg>
         </div>
         <div>
-          <h3 class="text-base font-bold text-gray-100">Teardown Asset Bundle</h3>
+          <h3 class="text-base font-bold text-gray-100" x-text="isDestroyTargetDestroyed ? 'Remove Destroyed Bundle Record' : 'Teardown Asset Bundle'"></h3>
           <p class="text-xs text-gray-400" x-text="'Target: ' + (destroyTarget?.bundle_name || '') + ' (' + (destroyTarget?.target || '') + ')'"></p>
         </div>
       </div>
 
-      <p class="text-xs text-gray-300 leading-relaxed">
-        This action will permanently delete all provisioned tables, pipelines, and dashboards managed by this bundle. Core medallion schemas (<code class="text-purple-300">bronze</code>, <code class="text-purple-300">silver</code>, <code class="text-purple-300">gold</code>) will remain protected.
-      </p>
+      <!-- Active bundle teardown details -->
+      <div x-show="!isDestroyTargetDestroyed" class="space-y-4">
+        <p class="text-xs text-gray-300 leading-relaxed">
+          This action will teardown provisioned tables (moved to Trash for recovery), pipelines, and dashboards managed by this bundle. Core medallion schemas (<code class="text-purple-300">bronze</code>, <code class="text-purple-300">silver</code>, <code class="text-purple-300">gold</code>) and shared resources remain protected.
+        </p>
 
-      <div class="flex items-center gap-2 p-3 rounded-lg bg-black/40 border border-white/[0.06]">
-        <input
-          type="checkbox"
-          id="purge-storage-checkbox"
-          x-model="purgeStorageCheck"
-          class="rounded border-white/[0.2] bg-black text-red-500 focus:ring-red-500"
-        />
-        <label for="purge-storage-checkbox" class="text-xs text-gray-300">
-          Also purge raw Parquet files and vector embeddings in object storage
-        </label>
+        <div class="flex items-center gap-2 p-3 rounded-lg bg-black/40 border border-white/[0.06]">
+          <input
+            type="checkbox"
+            id="purge-storage-checkbox"
+            x-model="purgeStorageCheck"
+            class="rounded border-white/[0.2] bg-black text-red-500 focus:ring-red-500"
+          />
+          <label for="purge-storage-checkbox" class="text-xs text-gray-300">
+            Also purge raw Parquet files and vector embeddings in object storage
+          </label>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-medium text-gray-400 uppercase tracking-wider mb-1">
+            Type <span class="text-red-400 font-bold">DESTROY</span> to confirm:
+          </label>
+          <input
+            type="text"
+            x-model="destroyConfirmInput"
+            placeholder="DESTROY"
+            class="w-full bg-black/60 border border-white/[0.08] rounded-md px-3 py-1.5 text-xs text-gray-200 focus:outline-none focus:border-red-500 font-mono"
+          />
+        </div>
       </div>
 
-      <div>
-        <label class="block text-[11px] font-medium text-gray-400 uppercase tracking-wider mb-1">
-          Type <span class="text-red-400 font-bold">DESTROY</span> to confirm:
-        </label>
-        <input
-          type="text"
-          x-model="destroyConfirmInput"
-          placeholder="DESTROY"
-          class="w-full bg-black/60 border border-white/[0.08] rounded-md px-3 py-1.5 text-xs text-gray-200 focus:outline-none focus:border-red-500 font-mono"
-        />
+      <!-- Already-destroyed bundle record removal details -->
+      <div x-show="isDestroyTargetDestroyed" class="space-y-2">
+        <p class="text-xs text-gray-300 leading-relaxed">
+          This permanently removes the historical <code class="text-gray-200">DESTROYED</code> bundle record from your workspace list. No live tables, catalogs, pipelines, dashboards, or Trash items will be affected.
+        </p>
       </div>
 
       <div x-show="destroyError" class="p-2.5 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 font-mono" x-text="destroyError"></div>
@@ -1027,11 +1060,61 @@
         <button @click="closeDestroyModal()" class="btn-ghost text-xs px-3 py-1.5">Cancel</button>
         <button
           @click="confirmDestroy()"
-          :disabled="isDestroying || destroyConfirmInput.trim().toUpperCase() !== 'DESTROY'"
+          :disabled="isDestroying || (!isDestroyTargetDestroyed && destroyConfirmInput.trim().toUpperCase() !== 'DESTROY')"
           class="px-3 py-1.5 text-xs font-semibold rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 transition-colors"
         >
-          <span x-show="!isDestroying">Confirm Teardown</span>
-          <span x-show="isDestroying">Destroying...</span>
+          <span x-show="!isDestroying" x-text="isDestroyTargetDestroyed ? 'Remove Record' : 'Confirm Teardown'"></span>
+          <span x-show="isDestroying" x-text="isDestroyTargetDestroyed ? 'Removing...' : 'Destroying...'"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════ -->
+  <!-- BULK CLEAR DESTROYED CONFIRMATION MODAL                                   -->
+  <!-- ══════════════════════════════════════════════════════════════════════════ -->
+  <div
+    id="purge-destroyed-modal"
+    x-show="purgeDestroyedModalOpen"
+    x-transition:enter="transition ease-out duration-200"
+    x-transition:enter-start="opacity-0"
+    x-transition:enter-end="opacity-100"
+    x-transition:leave="transition ease-in duration-150"
+    x-transition:leave-start="opacity-100"
+    x-transition:leave-end="opacity-0"
+    class="fixed inset-0 z-50 overflow-y-auto bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+  >
+    <div
+      @click.outside="closePurgeDestroyedModal()"
+      class="bg-gray-900 border border-red-500/30 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+    >
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+          </svg>
+        </div>
+        <div>
+          <h3 class="text-base font-bold text-gray-100">Clear Destroyed Bundle Records</h3>
+          <p class="text-xs text-gray-400">Active workspace history cleanup</p>
+        </div>
+      </div>
+
+      <p class="text-xs text-gray-300 leading-relaxed">
+        Permanently remove all <strong class="text-gray-100" x-text="destroyedCount"></strong> destroyed bundle record(s) from this workspace? Live resources and Trash items will not be affected.
+      </p>
+
+      <div x-show="purgeDestroyedError" class="p-2.5 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 font-mono" x-text="purgeDestroyedError"></div>
+
+      <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
+        <button @click="closePurgeDestroyedModal()" class="btn-ghost text-xs px-3 py-1.5">Cancel</button>
+        <button
+          @click="confirmPurgeDestroyed()"
+          :disabled="isPurgingDestroyed || destroyedCount === 0"
+          class="px-3 py-1.5 text-xs font-semibold rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 transition-colors"
+        >
+          <span x-show="!isPurgingDestroyed">Clear Destroyed</span>
+          <span x-show="isPurgingDestroyed">Clearing...</span>
         </button>
       </div>
     </div>

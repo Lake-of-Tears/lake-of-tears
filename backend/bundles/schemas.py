@@ -539,3 +539,14 @@ class BundleDestroyResponse(BaseModel):
     )
     dry_run: bool = False
     message: str
+
+
+class BundlePurgeDestroyedResponse(BaseModel):
+    """Response returned upon bulk-removing destroyed bundle records in a workspace."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    deleted_count: int = 0
+    deleted_ids: list[uuid.UUID] = Field(default_factory=list)
+    dry_run: bool = False
+    message: str

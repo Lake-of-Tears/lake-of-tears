@@ -1392,7 +1392,12 @@ def get_bundle_pipeline_map(
         from models import WorkspaceBundle
 
         bundles = (
-            db.query(WorkspaceBundle).filter(WorkspaceBundle.workspace_id == workspace_id).all()
+            db.query(WorkspaceBundle)
+            .filter(
+                WorkspaceBundle.workspace_id == workspace_id,
+                WorkspaceBundle.status != "destroyed",
+            )
+            .all()
         )
         bundle_map: dict[str, dict[str, Any]] = {}
         for b in bundles:

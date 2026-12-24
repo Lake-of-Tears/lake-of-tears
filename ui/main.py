@@ -8205,19 +8205,48 @@ async def api_bundles_run(request: Request, bundle_id: str):
         return JSONResponse({"detail": f"Failed to contact backend: {exc}"}, status_code=502)
 
 
+@app.delete("/api/bundles/destroyed")
+async def api_bundles_purge_destroyed(request: Request):
+    token, ws_id, ws_slug = _get_bundle_workspace_context(request)
+    if not token and AUTH_ENABLED:
+        return JSONResponse({"detail": "Not authenticated"}, status_code=401)
+
+    query_params: dict[str, str] = {}
+    if "dry_run" in request.query_params:
+        query_params["dry_run"] = request.query_params["dry_run"]
+    qs = f"?{urllib.parse.urlencode(query_params)}" if query_params else ""
+    url = f"{BACKEND_URL}/api/bundles/destroyed{qs}"
+
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.delete(
+                url,
+                headers=_build_backend_headers(token or "", ws_id, ws_slug),
+            )
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            media_type="application/json",
+        )
+    except Exception as exc:
+        return JSONResponse({"detail": f"Failed to contact backend: {exc}"}, status_code=502)
+
+
 @app.delete("/api/bundles/{bundle_id}")
 async def api_bundles_delete(request: Request, bundle_id: str):
     token, ws_id, ws_slug = _get_bundle_workspace_context(request)
     if not token and AUTH_ENABLED:
         return JSONResponse({"detail": "Not authenticated"}, status_code=401)
 
-    cascade = request.query_params.get("cascade", "true")
-    purge_storage = request.query_params.get("purge_storage", "false")
-    keep_catalogs = request.query_params.get("keep_catalogs", "false")
-    url = (
-        f"{BACKEND_URL}/api/bundles/{bundle_id}"
-        f"?cascade={cascade}&purge_storage={purge_storage}&keep_catalogs={keep_catalogs}"
-    )
+    query_params: dict[str, str] = {
+        "cascade": request.query_params.get("cascade", "true"),
+        "purge_storage": request.query_params.get("purge_storage", "false"),
+        "keep_catalogs": request.query_params.get("keep_catalogs", "false"),
+    }
+    for opt_param in ("dry_run", "record_only", "purge_record"):
+        if opt_param in request.query_params:
+            query_params[opt_param] = request.query_params[opt_param]
+    url = f"{BACKEND_URL}/api/bundles/{bundle_id}?{urllib.parse.urlencode(query_params)}"
 
     try:
         with httpx.Client(timeout=20.0) as client:
