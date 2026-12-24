@@ -52,13 +52,18 @@ document.addEventListener('alpine:init', () => {
     generatedManifest: '',
     aiError: null,
 
-    // Destroy Modal
+    // Destroy / Record Removal Modal
     destroyModalOpen: false,
     destroyTarget: null,
     destroyConfirmInput: '',
     purgeStorageCheck: false,
     isDestroying: false,
     destroyError: null,
+
+    // Bulk Clear Destroyed Modal
+    purgeDestroyedModalOpen: false,
+    isPurgingDestroyed: false,
+    purgeDestroyedError: null,
 
     setViewMode(mode) {
       this.viewMode = mode === 'list' ? 'list' : 'grid';
@@ -80,6 +85,8 @@ document.addEventListener('alpine:init', () => {
       window.closeAIModal = () => this.closeAIModal();
       window.openDestroyModal = (bundle) => this.openDestroyModal(bundle);
       window.closeDestroyModal = () => this.closeDestroyModal();
+      window.openPurgeDestroyedModal = () => this.openPurgeDestroyedModal();
+      window.closePurgeDestroyedModal = () => this.closePurgeDestroyedModal();
       window.validateBundleManifest = () => this.validateManifest();
       window.executeBundleDeploy = () => this.executeDeploy();
       window.generateBundleAI = () => this.generateWithAI();
@@ -92,6 +99,7 @@ document.addEventListener('alpine:init', () => {
           if (this.deployModalOpen) this.closeDeployModal();
           if (this.aiModalOpen) this.closeAIModal();
           if (this.destroyModalOpen) this.closeDestroyModal();
+          if (this.purgeDestroyedModalOpen) this.closePurgeDestroyedModal();
         }
       });
 
@@ -209,6 +217,14 @@ document.addEventListener('alpine:init', () => {
         if (!k.startsWith('created_')) out[k] = v;
       }
       return out;
+    },
+
+    get destroyedCount() {
+      return (this.bundles || []).filter(b => b.status === 'destroyed').length;
+    },
+
+    get isDestroyTargetDestroyed() {
+      return this.destroyTarget?.status === 'destroyed';
     },
 
     get filteredBundles() {
@@ -577,7 +593,8 @@ resources:
 
     async confirmDestroy() {
       if (!this.destroyTarget) return;
-      if (this.destroyConfirmInput.trim().toUpperCase() !== 'DESTROY') {
+      const isAlreadyDestroyed = this.isDestroyTargetDestroyed;
+      if (!isAlreadyDestroyed && this.destroyConfirmInput.trim().toUpperCase() !== 'DESTROY') {
         this.destroyError = "Please type 'DESTROY' to confirm.";
         return;
       }
@@ -588,24 +605,86 @@ resources:
       try {
         const queryParams = new URLSearchParams();
         if (this.workspaceSlug) queryParams.set('workspace_slug', this.workspaceSlug);
-        if (this.purgeStorageCheck) queryParams.set('purge_storage', 'true');
+        if (!isAlreadyDestroyed && this.purgeStorageCheck) {
+          queryParams.set('purge_storage', 'true');
+        }
 
-        const resp = await fetch(`/api/bundles/${this.destroyTarget.id}?${queryParams.toString()}`, {
+        const targetId = this.destroyTarget.id;
+        const resp = await fetch(`/api/bundles/${targetId}?${queryParams.toString()}`, {
           method: 'DELETE'
         });
 
         if (resp.ok) {
+          const data = await resp.json().catch(() => ({}));
           this.closeDestroyModal();
-          if (this.drawerOpen) this.closeDrawer();
+          if (this.drawerOpen && String(this.selectedBundle?.id) === String(targetId)) {
+            this.closeDrawer();
+          }
           await this.fetchBundles();
+          if (window.showToast) {
+            window.showToast(
+              data.message || (isAlreadyDestroyed ? 'Bundle record removed.' : 'Bundle destroyed.'),
+              'success'
+            );
+          }
         } else {
-          const data = await resp.json();
-          this.destroyError = data.detail || 'Failed to destroy bundle';
+          const data = await resp.json().catch(() => ({}));
+          this.destroyError = data.detail || (isAlreadyDestroyed ? 'Failed to remove bundle record' : 'Failed to destroy bundle');
         }
       } catch (err) {
-        this.destroyError = 'Error destroying bundle: ' + err.message;
+        this.destroyError = (isAlreadyDestroyed ? 'Error removing bundle record: ' : 'Error destroying bundle: ') + err.message;
       } finally {
         this.isDestroying = false;
+      }
+    },
+
+    // ── Bulk Clear Destroyed Modal Actions ────────────────────────────────────
+
+    openPurgeDestroyedModal() {
+      if (this.destroyedCount === 0) return;
+      this.purgeDestroyedError = null;
+      this.purgeDestroyedModalOpen = true;
+    },
+
+    closePurgeDestroyedModal() {
+      this.purgeDestroyedModalOpen = false;
+      this.purgeDestroyedError = null;
+    },
+
+    async confirmPurgeDestroyed() {
+      this.isPurgingDestroyed = true;
+      this.purgeDestroyedError = null;
+
+      try {
+        const queryParams = new URLSearchParams();
+        if (this.workspaceSlug) queryParams.set('workspace_slug', this.workspaceSlug);
+
+        const qs = queryParams.toString();
+        const resp = await fetch(`/api/bundles/destroyed${qs ? '?' + qs : ''}`, {
+          method: 'DELETE'
+        });
+
+        if (resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          this.closePurgeDestroyedModal();
+          if (this.drawerOpen && this.selectedBundle?.status === 'destroyed') {
+            this.closeDrawer();
+          }
+          await this.fetchBundles();
+          if (window.showToast) {
+            window.showToast(
+              data.message || 'Cleared destroyed bundle records.',
+              'success'
+            );
+          }
+        } else {
+          const data = await resp.json().catch(() => ({}));
+          this.purgeDestroyedError = data.detail || 'Failed to clear destroyed bundle records';
+        }
+      } catch (err) {
+        this.purgeDestroyedError = 'Error clearing destroyed bundle records: ' + err.message;
+      } finally {
+        this.isPurgingDestroyed = false;
       }
     }
 

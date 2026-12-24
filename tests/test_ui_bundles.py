@@ -412,3 +412,67 @@ def test_bundles_template_renders_names_links_and_hides_created_keys():
     # legacy fallback must skip created_* bookkeeping keys
     assert "visibleResourceMap" in html
     assert "startsWith('created_')" in js
+
+
+# ── #621: delete destroyed bundle records & bulk clear ────────────────────────
+
+
+def test_api_bundles_delete_proxy_forwards_optional_params(auth_client):
+    bundle_id = str(uuid.uuid4())
+    mock_resp = mock.MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.content = b'{"id":"' + bundle_id.encode() + b'","status":"deleted"}'
+
+    mock_client = mock.MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.delete.return_value = mock_resp
+
+    with mock.patch("ui.main.httpx.Client", return_value=mock_client):
+        resp = auth_client.delete(
+            f"/api/bundles/{bundle_id}?purge_record=true&dry_run=true&record_only=true"
+        )
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "deleted"
+        called_url = mock_client.delete.call_args[0][0]
+        assert f"/api/bundles/{bundle_id}" in called_url
+        assert "purge_record=true" in called_url
+        assert "dry_run=true" in called_url
+        assert "record_only=true" in called_url
+
+
+def test_api_bundles_purge_destroyed_proxy(auth_client):
+    mock_resp = mock.MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.content = b'{"deleted_count":2,"deleted_ids":[],"dry_run":false,"message":"ok"}'
+
+    mock_client = mock.MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.delete.return_value = mock_resp
+
+    with mock.patch("ui.main.httpx.Client", return_value=mock_client):
+        resp = auth_client.delete("/api/bundles/destroyed?dry_run=true")
+        assert resp.status_code == 200
+        assert resp.json()["deleted_count"] == 2
+        called_url = mock_client.delete.call_args[0][0]
+        assert "/api/bundles/destroyed" in called_url
+        assert "dry_run=true" in called_url
+
+
+def test_bundles_ui_destroyed_record_removal_and_bulk_clear():
+    html = (repo_root / "ui" / "templates" / "bundles.html").read_text(encoding="utf-8")
+    js = (repo_root / "ui" / "static" / "js" / "controllers" / "bundles.js").read_text(
+        encoding="utf-8"
+    )
+    # Lightweight record removal modal & dynamic tooltips/labels
+    assert "Remove Destroyed Bundle Record" in html
+    assert "Remove bundle record" in html
+    assert "Remove Record" in html
+    assert "isDestroyTargetDestroyed" in html and "isDestroyTargetDestroyed" in js
+    # Bulk Clear Destroyed toolbar button and modal
+    assert 'id="btn-clear-destroyed"' in html
+    assert 'id="purge-destroyed-modal"' in html
+    assert "Clear Destroyed" in html
+    assert "confirmPurgeDestroyed" in html and "confirmPurgeDestroyed" in js
+    assert "/api/bundles/destroyed" in js
+    # Drawer hides Run DAG panel for destroyed bundles
+    assert "selectedBundle?.status !== 'destroyed'" in html

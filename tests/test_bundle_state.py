@@ -583,3 +583,53 @@ def test_resolve_resources_is_workspace_scoped(
     assert not any(
         "sales" in r["name"] or r["name"] == "Revenue" for r in detail if r["kind"] != "pipeline"
     )
+
+
+def test_delete_destroyed_bundles_workspace_scoped(
+    db_session: Session, test_workspace: Workspace, sample_spec: BundleSpec
+):
+    """#621: delete_destroyed_bundles atomically removes only destroyed rows in the workspace."""
+    other_ws = Workspace(
+        id=uuid.uuid4(), name="Other", slug=f"other-{uuid.uuid4().hex[:6]}", status="active"
+    )
+    db_session.add(other_ws)
+    db_session.flush()
+
+    b_destroyed_1 = BundleStateService.register_or_update_bundle(
+        db=db_session,
+        workspace_id=test_workspace.id,
+        bundle_spec=sample_spec,
+        target="dev",
+        status="destroyed",
+    )
+    b_destroyed_2 = BundleStateService.register_or_update_bundle(
+        db=db_session,
+        workspace_id=test_workspace.id,
+        bundle_spec=sample_spec,
+        target="staging",
+        status="destroyed",
+    )
+    b_active = BundleStateService.register_or_update_bundle(
+        db=db_session,
+        workspace_id=test_workspace.id,
+        bundle_spec=sample_spec,
+        target="prod",
+        status="active",
+    )
+    b_other_destroyed = BundleStateService.register_or_update_bundle(
+        db=db_session,
+        workspace_id=other_ws.id,
+        bundle_spec=sample_spec,
+        target="dev",
+        status="destroyed",
+    )
+    db_session.commit()
+
+    deleted_ids = BundleStateService.delete_destroyed_bundles(db_session, test_workspace.id)
+    db_session.commit()
+
+    assert set(deleted_ids) == {b_destroyed_1.id, b_destroyed_2.id}
+    assert BundleStateService.get_bundle_by_id(db_session, b_destroyed_1.id) is None
+    assert BundleStateService.get_bundle_by_id(db_session, b_destroyed_2.id) is None
+    assert BundleStateService.get_bundle_by_id(db_session, b_active.id) is not None
+    assert BundleStateService.get_bundle_by_id(db_session, b_other_destroyed.id) is not None

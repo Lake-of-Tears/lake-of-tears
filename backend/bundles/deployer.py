@@ -66,6 +66,7 @@ from .parser import (
 from .schemas import (
     BundleDeployResponse,
     BundleDestroyResponse,
+    BundlePurgeDestroyedResponse,
     BundleRunResponse,
     BundleSpec,
     BundleValidationResponse,
@@ -1784,6 +1785,7 @@ class BundleDeployer:
         dry_run: bool = False,
         record_only: bool = False,
         keep_catalogs: bool = False,
+        purge_record: bool = False,
         user_id: uuid.UUID | None = None,
     ) -> BundleDestroyResponse:
         """Safely destroy and teardown the resources provisioned by a bundle.
@@ -1792,12 +1794,54 @@ class BundleDeployer:
         pipeline still references is kept (``skipped_dependencies``). Catalogs and schemas the
         bundle created itself are soft-deleted once empty, unless ``keep_catalogs`` is set.
         Resources also referenced by another active record are skipped and reported under
-        ``skipped_shared``. ``record_only`` removes just the record; ``dry_run`` reports the plan
-        without changing anything.
+        ``skipped_shared``. ``record_only`` marks the record destroyed and keeps resources;
+        ``dry_run`` reports the plan without changing anything.
+
+        When the bundle is already in ``destroyed`` status, resource teardown is skipped and
+        the historical tracking record is permanently deleted (unless ``dry_run`` is set).
+        Passing ``purge_record=True`` on a non-destroyed bundle tears down resources normally
+        and then permanently deletes the tracking record instead of marking it ``destroyed``.
         """
         bundle = BundleStateService.get_bundle_by_id(db, bundle_id)
         if not bundle or bundle.workspace_id != workspace.id:
             raise HTTPException(404, "Bundle not found in this workspace")
+
+        if bundle.status == "destroyed":
+            if dry_run:
+                return BundleDestroyResponse(
+                    id=bundle.id,
+                    bundle_name=bundle.bundle_name,
+                    target=bundle.target,
+                    status="destroyed",
+                    purged_resources={},
+                    skipped_shared={},
+                    skipped_dependencies={},
+                    dry_run=True,
+                    message=(
+                        f"Dry run: destroyed bundle record '{bundle.bundle_name}'"
+                        f" ({bundle.target}) would be permanently deleted."
+                    ),
+                )
+
+            bundle_name = bundle.bundle_name
+            bundle_target = bundle.target
+            bundle_uuid = bundle.id
+            BundleStateService.delete_bundle(db, bundle_uuid)
+            db.commit()
+            return BundleDestroyResponse(
+                id=bundle_uuid,
+                bundle_name=bundle_name,
+                target=bundle_target,
+                status="deleted",
+                purged_resources={},
+                skipped_shared={},
+                skipped_dependencies={},
+                dry_run=False,
+                message=(
+                    f"Destroyed bundle record '{bundle_name}' ({bundle_target})"
+                    " permanently deleted."
+                ),
+            )
 
         res_map = bundle.resources_map or {}
         kinds = ("pipelines", "dashboards", "tables", "artifacts")
@@ -1854,6 +1898,11 @@ class BundleDeployer:
             purged["catalogs"] = [str(c.id) for c in plan["catalogs"]]
             purged["tables"] = [str(t.id) for t in plan["tables"]]
 
+        bundle_uuid = bundle.id
+        bundle_name = bundle.bundle_name
+        bundle_target = bundle.target
+        initial_status = bundle.status
+
         if not dry_run:
             dags_dir = pipeline_service.get_airflow_dags_dir()
             ws_dags_dir = dags_dir / "workspaces" / workspace.slug
@@ -1884,18 +1933,27 @@ class BundleDeployer:
                     logger.warning("Failed to purge artifact %s: %s", artifact_key, exc)
                     purged["artifacts"].remove(artifact_key)
 
-            BundleStateService.update_bundle_status(db, bundle.id, "destroyed")
+            if purge_record:
+                BundleStateService.delete_bundle(db, bundle_uuid)
+            else:
+                BundleStateService.update_bundle_status(db, bundle_uuid, "destroyed")
             db.commit()
 
         skipped_count = sum(len(v) for v in skipped_shared.values())
         if dry_run:
-            message = f"Dry run: bundle '{bundle.bundle_name}' ({bundle.target}) not changed."
-        elif record_only:
+            message = f"Dry run: bundle '{bundle_name}' ({bundle_target}) not changed."
+        elif record_only and purge_record:
             message = (
-                f"Bundle record '{bundle.bundle_name}' ({bundle.target}) removed; resources kept."
+                f"Bundle record '{bundle_name}' ({bundle_target}) permanently deleted;"
+                " resources kept."
             )
+        elif record_only:
+            message = f"Bundle record '{bundle_name}' ({bundle_target}) removed; resources kept."
         else:
-            message = f"Bundle '{bundle.bundle_name}' destroyed."
+            if purge_record:
+                message = f"Bundle '{bundle_name}' destroyed and record permanently deleted."
+            else:
+                message = f"Bundle '{bundle_name}' destroyed."
             if purged["tables"]:
                 message += (
                     f" {len(purged['tables'])} table(s) moved to Trash and can be restored"
@@ -1908,16 +1966,49 @@ class BundleDeployer:
         if skipped_count:
             message += f" {skipped_count} resource(s) shared with another active record were kept."
 
+        result_status = initial_status if dry_run else ("deleted" if purge_record else "destroyed")
         return BundleDestroyResponse(
-            id=bundle.id,
-            bundle_name=bundle.bundle_name,
-            target=bundle.target,
-            status=bundle.status if dry_run else "destroyed",
+            id=bundle_uuid,
+            bundle_name=bundle_name,
+            target=bundle_target,
+            status=result_status,
             purged_resources=purged,
             skipped_shared={k: v for k, v in skipped_shared.items() if v},
             skipped_dependencies=skipped_dependencies,
             dry_run=dry_run,
             message=message,
+        )
+
+    @classmethod
+    def purge_destroyed(
+        cls,
+        db: Session,
+        workspace: Workspace,
+        dry_run: bool = False,
+    ) -> BundlePurgeDestroyedResponse:
+        """Atomically remove all destroyed bundle records in the workspace without touching resources."""
+        if dry_run:
+            destroyed = BundleStateService.list_bundles(db, workspace.id, status="destroyed")
+            ids = [b.id for b in destroyed]
+            return BundlePurgeDestroyedResponse(
+                deleted_count=len(ids),
+                deleted_ids=ids,
+                dry_run=True,
+                message=f"Dry run: {len(ids)} destroyed bundle record(s) would be permanently deleted.",
+            )
+
+        deleted_ids = BundleStateService.delete_destroyed_bundles(db, workspace.id)
+        db.commit()
+        count = len(deleted_ids)
+        return BundlePurgeDestroyedResponse(
+            deleted_count=count,
+            deleted_ids=deleted_ids,
+            dry_run=False,
+            message=(
+                f"Permanently deleted {count} destroyed bundle record(s)."
+                if count
+                else "No destroyed bundle records found in this workspace."
+            ),
         )
 
     @classmethod

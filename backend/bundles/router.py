@@ -34,6 +34,7 @@ from .schemas import (
     BundleDetailResponse,
     BundleItemResponse,
     BundleListResponse,
+    BundlePurgeDestroyedResponse,
     BundleRunRequest,
     BundleRunResponse,
     BundleValidateRequest,
@@ -316,6 +317,37 @@ async def run_bundle_pipeline(
     )
 
 
+@router.delete("/destroyed", response_model=BundlePurgeDestroyedResponse)
+def purge_destroyed_bundles(
+    dry_run: bool = Query(
+        False,
+        description="List destroyed bundle records that would be deleted without modifying state",
+    ),
+    workspace_slug: str | None = Query(None),
+    workspace_id: str | None = Query(None),
+    x_workspace_slug: str | None = Header(None, alias="X-Workspace-Slug"),
+    x_workspace_id: str | None = Header(None, alias="X-Workspace-Id"),
+    lake_active_workspace: str | None = Cookie(None),
+    lake_workspace_id: str | None = Cookie(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BundlePurgeDestroyedResponse:
+    """Atomically remove all destroyed bundle records in the active workspace."""
+    ws, _ = get_workspace_context(
+        workspace_slug=workspace_slug or x_workspace_slug,
+        workspace_id=workspace_id or x_workspace_id or lake_active_workspace or lake_workspace_id,
+        current_user=current_user,
+        db=db,
+        require_write=True,
+    )
+
+    return BundleDeployer.purge_destroyed(
+        db=db,
+        workspace=ws,
+        dry_run=dry_run,
+    )
+
+
 @router.delete("/{bundle_id}", response_model=BundleDestroyResponse)
 def destroy_bundle(
     bundle_id: uuid.UUID,
@@ -327,6 +359,10 @@ def destroy_bundle(
     keep_catalogs: bool = Query(
         False, description="Keep catalogs and schemas the bundle created, even when empty"
     ),
+    purge_record: bool = Query(
+        False,
+        description="Hard-delete the bundle record after teardown instead of marking it destroyed",
+    ),
     workspace_slug: str | None = Query(None),
     workspace_id: str | None = Query(None),
     x_workspace_slug: str | None = Header(None, alias="X-Workspace-Slug"),
@@ -336,7 +372,7 @@ def destroy_bundle(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> BundleDestroyResponse:
-    """Clean teardown of all managed resources tracked in the bundle's resources_map."""
+    """Clean teardown of all managed resources tracked in the bundle's resources_map, or hard-delete if already destroyed."""
     ws, _ = get_workspace_context(
         workspace_slug=workspace_slug or x_workspace_slug,
         workspace_id=workspace_id or x_workspace_id or lake_active_workspace or lake_workspace_id,
@@ -353,5 +389,6 @@ def destroy_bundle(
         dry_run=dry_run,
         record_only=record_only,
         keep_catalogs=keep_catalogs,
+        purge_record=purge_record,
         user_id=current_user.id,
     )
