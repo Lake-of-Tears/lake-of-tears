@@ -934,6 +934,9 @@ class SqlExecuteResponse(BaseModel):
     execution_ms: float = 0.0
     ai_calls_made: int = 0
     registered_views: list[str] = []
+    warnings: list[dict[str, Any]] = []
+    filter_hints: list[dict[str, Any]] = []
+    suggestions: list[str] = []
     error: str | None = None
 
 
@@ -1062,6 +1065,8 @@ class GenieChatResponse(BaseModel):
     chart_config: GenieChartConfig | None = None
     snippets: list[dict[str, Any]] = []
     tables_used: list[str] = []
+    warnings: list[dict[str, Any]] = []
+    filter_hints: list[dict[str, Any]] = []
     cancelled: bool = False
     error: str | None = None
 

@@ -321,6 +321,9 @@ def test_mcp_protocol_lifecycle_initialize_tools_and_resources(mcp_env):
         "semantic_search_datalake",
         "query_datalake_sql",
         "ask_genie",
+        "get_catalog_ontology",
+        "search_semantic_terms",
+        "get_join_paths",
     }
 
     # 5. resources/list & resources/read RBAC
