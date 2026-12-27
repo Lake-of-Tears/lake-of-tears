@@ -340,33 +340,32 @@ def test_profiler_respects_rss_ceiling_and_internal_api(prof_env, monkeypatch):
 
 
 def test_ontology_maintenance_dag_loads_and_executes(monkeypatch):
-    # Provide minimal airflow stub if airflow is not installed in unit-test venv
-    if "airflow" not in sys.modules:
-        airflow_mod = types.ModuleType("airflow")
-        ops_mod = types.ModuleType("airflow.operators")
-        py_mod = types.ModuleType("airflow.operators.python")
+    # Always install a clean deterministic Airflow stub so earlier test mocks do not leak in
+    airflow_mod = types.ModuleType("airflow")
+    ops_mod = types.ModuleType("airflow.operators")
+    py_mod = types.ModuleType("airflow.operators.python")
 
-        class _StubDAG:
-            def __init__(self, dag_id, **kwargs):
-                self.dag_id = dag_id
-                self.kwargs = kwargs
+    class _StubDAG:
+        def __init__(self, dag_id, **kwargs):
+            self.dag_id = dag_id
+            self.kwargs = kwargs
 
-            def __enter__(self):
-                return self
+        def __enter__(self):
+            return self
 
-            def __exit__(self, *args):
-                return False
+        def __exit__(self, *args):
+            return False
 
-        class _StubPythonOperator:
-            def __init__(self, task_id, python_callable, **kwargs):
-                self.task_id = task_id
-                self.python_callable = python_callable
+    class _StubPythonOperator:
+        def __init__(self, task_id, python_callable, **kwargs):
+            self.task_id = task_id
+            self.python_callable = python_callable
 
-        airflow_mod.DAG = _StubDAG
-        py_mod.PythonOperator = _StubPythonOperator
-        sys.modules["airflow"] = airflow_mod
-        sys.modules["airflow.operators"] = ops_mod
-        sys.modules["airflow.operators.python"] = py_mod
+    airflow_mod.DAG = _StubDAG
+    py_mod.PythonOperator = _StubPythonOperator
+    monkeypatch.setitem(sys.modules, "airflow", airflow_mod)
+    monkeypatch.setitem(sys.modules, "airflow.operators", ops_mod)
+    monkeypatch.setitem(sys.modules, "airflow.operators.python", py_mod)
 
     dag_path = _REPO_ROOT / "pipeline" / "dags" / "ontology_maintenance_dag.py"
     spec = importlib.util.spec_from_file_location("ontology_maintenance_dag_test", dag_path)

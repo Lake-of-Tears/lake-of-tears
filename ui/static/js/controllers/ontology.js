@@ -232,11 +232,11 @@
         <form onsubmit="submitNewOntologyTerm(event)" class="p-3 rounded-lg border border-white/[0.08] bg-white/[0.02] space-y-2 mb-4">
           <div class="text-xs font-semibold text-gray-300">Add Glossary Term</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input id="ont-new-term-name" type="text" required placeholder="Term name (e.g. Prime Cost)" class="input-dark text-xs px-2.5 py-1.5 rounded">
-            <input id="ont-new-term-synonyms" type="text" placeholder="Synonyms (comma-separated)" class="input-dark text-xs px-2.5 py-1.5 rounded">
+            <input name="name" type="text" required placeholder="Term name (e.g. Prime Cost)" class="input-dark text-xs px-2.5 py-1.5 rounded">
+            <input name="synonyms" type="text" placeholder="Synonyms (comma-separated)" class="input-dark text-xs px-2.5 py-1.5 rounded">
           </div>
           <div class="flex gap-2">
-            <input id="ont-new-term-desc" type="text" placeholder="Business definition..." class="input-dark text-xs px-2.5 py-1.5 rounded flex-1">
+            <input name="description" type="text" placeholder="Business definition..." class="input-dark text-xs px-2.5 py-1.5 rounded flex-1">
             <button type="submit" class="px-3 py-1.5 rounded text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">Add</button>
           </div>
         </form>
@@ -297,13 +297,13 @@
         <form onsubmit="submitNewOntologyRelationship(event)" class="p-3 rounded-lg border border-white/[0.08] bg-white/[0.02] space-y-2 mb-4">
           <div class="text-xs font-semibold text-gray-300">Add Verified Join Relationship</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <select id="ont-rel-left" class="input-dark text-xs px-2 py-1.5 rounded">${optsHtml}</select>
-            <select id="ont-rel-right" class="input-dark text-xs px-2 py-1.5 rounded">${optsHtml}</select>
+            <select name="left_table" class="input-dark text-xs px-2 py-1.5 rounded">${optsHtml}</select>
+            <select name="right_table" class="input-dark text-xs px-2 py-1.5 rounded">${optsHtml}</select>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input id="ont-rel-lcol" type="text" required placeholder="Left column (e.g. store_id)" class="input-dark text-xs px-2.5 py-1.5 rounded">
-            <input id="ont-rel-rcol" type="text" required placeholder="Right column (e.g. store_id)" class="input-dark text-xs px-2.5 py-1.5 rounded">
-            <select id="ont-rel-card" class="input-dark text-xs px-2 py-1.5 rounded">
+            <input name="left_column" type="text" required placeholder="Left column (e.g. store_id)" class="input-dark text-xs px-2.5 py-1.5 rounded">
+            <input name="right_column" type="text" required placeholder="Right column (e.g. store_id)" class="input-dark text-xs px-2.5 py-1.5 rounded">
+            <select name="cardinality" class="input-dark text-xs px-2 py-1.5 rounded">
               <option value="1:N">1:N</option>
               <option value="N:1" selected>N:1</option>
               <option value="1:1">1:1</option>
@@ -311,7 +311,7 @@
             </select>
           </div>
           <div class="flex gap-2">
-            <input id="ont-rel-desc" type="text" placeholder="Join description..." class="input-dark text-xs px-2.5 py-1.5 rounded flex-1">
+            <input name="description" type="text" placeholder="Join description..." class="input-dark text-xs px-2.5 py-1.5 rounded flex-1">
             <button type="submit" class="px-3 py-1.5 rounded text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">Add Join</button>
           </div>
         </form>
@@ -370,15 +370,15 @@
         <form onsubmit="submitNewOntologyMetric(event)" class="p-3 rounded-lg border border-white/[0.08] bg-white/[0.02] space-y-2 mb-4">
           <div class="text-xs font-semibold text-gray-300">Add Reusable SQL Metric</div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input id="ont-metric-name" type="text" required placeholder="Metric name (e.g. Food Cost %)" class="input-dark text-xs px-2.5 py-1.5 rounded">
-            <select id="ont-metric-table" class="input-dark text-xs px-2 py-1.5 rounded">${optsHtml}</select>
-            <input id="ont-metric-unit" type="text" placeholder="Unit (USD, %, hours)" class="input-dark text-xs px-2.5 py-1.5 rounded">
+            <input name="name" type="text" required placeholder="Metric name (e.g. Food Cost %)" class="input-dark text-xs px-2.5 py-1.5 rounded">
+            <select name="base_table" class="input-dark text-xs px-2 py-1.5 rounded">${optsHtml}</select>
+            <input name="unit" type="text" placeholder="Unit (USD, %, hours)" class="input-dark text-xs px-2.5 py-1.5 rounded">
           </div>
-          <input id="ont-metric-sql" type="text" required placeholder="Read-only SQL expression (e.g. SUM(net_sales))" class="input-dark text-xs font-mono px-2.5 py-1.5 rounded w-full">
+          <input name="sql_expression" type="text" required placeholder="Read-only SQL expression (e.g. SUM(net_sales))" class="input-dark text-xs font-mono px-2.5 py-1.5 rounded w-full">
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input id="ont-metric-filters" type="text" placeholder="Required filters (comma-separated, e.g. cogs_covered = true)" class="input-dark text-xs px-2.5 py-1.5 rounded">
+            <input name="required_filters" type="text" placeholder="Required filters (comma-separated, e.g. cogs_covered = true)" class="input-dark text-xs px-2.5 py-1.5 rounded">
             <div class="flex gap-2">
-              <input id="ont-metric-desc" type="text" placeholder="Description..." class="input-dark text-xs px-2.5 py-1.5 rounded flex-1">
+              <input name="description" type="text" placeholder="Description..." class="input-dark text-xs px-2.5 py-1.5 rounded flex-1">
               <button type="submit" class="px-3 py-1.5 rounded text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">Add</button>
             </div>
           </div>
@@ -523,11 +523,11 @@
 
   window.submitNewOntologyTerm = async function (ev) {
     ev.preventDefault();
-    const name = document.getElementById('ont-new-term-name').value.trim();
-    const description = document.getElementById('ont-new-term-desc').value.trim();
-    const synonyms = document
-      .getElementById('ont-new-term-synonyms')
-      .value.split(',')
+    const fd = new FormData(ev.target);
+    const name = String(fd.get('name') || '').trim();
+    const description = String(fd.get('description') || '').trim();
+    const synonyms = String(fd.get('synonyms') || '')
+      .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
     try {
@@ -545,12 +545,13 @@
 
   window.submitNewOntologyRelationship = async function (ev) {
     ev.preventDefault();
-    const left_table = document.getElementById('ont-rel-left').value;
-    const right_table = document.getElementById('ont-rel-right').value;
-    const left_column = document.getElementById('ont-rel-lcol').value.trim();
-    const right_column = document.getElementById('ont-rel-rcol').value.trim();
-    const cardinality = document.getElementById('ont-rel-card').value;
-    const description = document.getElementById('ont-rel-desc').value.trim();
+    const fd = new FormData(ev.target);
+    const left_table = String(fd.get('left_table') || '');
+    const right_table = String(fd.get('right_table') || '');
+    const left_column = String(fd.get('left_column') || '').trim();
+    const right_column = String(fd.get('right_column') || '').trim();
+    const cardinality = String(fd.get('cardinality') || 'N:1');
+    const description = String(fd.get('description') || '').trim();
     try {
       await apiFetch('/relationships', {
         method: 'POST',
@@ -572,16 +573,16 @@
 
   window.submitNewOntologyMetric = async function (ev) {
     ev.preventDefault();
-    const name = document.getElementById('ont-metric-name').value.trim();
-    const base_table = document.getElementById('ont-metric-table').value || null;
-    const unit = document.getElementById('ont-metric-unit').value.trim() || null;
-    const sql_expression = document.getElementById('ont-metric-sql').value.trim();
-    const required_filters = document
-      .getElementById('ont-metric-filters')
-      .value.split(',')
+    const fd = new FormData(ev.target);
+    const name = String(fd.get('name') || '').trim();
+    const base_table = String(fd.get('base_table') || '') || null;
+    const unit = String(fd.get('unit') || '').trim() || null;
+    const sql_expression = String(fd.get('sql_expression') || '').trim();
+    const required_filters = String(fd.get('required_filters') || '')
+      .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const description = document.getElementById('ont-metric-desc').value.trim();
+    const description = String(fd.get('description') || '').trim();
     try {
       await apiFetch('/metrics', {
         method: 'POST',
