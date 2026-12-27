@@ -1544,6 +1544,75 @@ async def ui_patch_catalog(request: Request, catalog_id: str):
     return JSONResponse(res or {"ok": True})
 
 
+@app.api_route(
+    "/api/catalogs/{catalog_slug}/ontology",
+    methods=["GET", "POST", "PUT", "DELETE"],
+)
+@app.api_route(
+    "/api/catalogs/{catalog_slug}/ontology/{subpath:path}",
+    methods=["GET", "POST", "PUT", "DELETE"],
+)
+async def ui_proxy_catalog_ontology(
+    request: Request,
+    catalog_slug: str,
+    subpath: str = "",
+):
+    """Forward Catalog Semantic & Ontology API requests to backend with auth and workspace context."""
+    token = request.cookies.get("lake_token")
+    auth_header = request.headers.get("authorization")
+    if not token and not auth_header:
+        raise HTTPException(401, "Not authenticated")
+
+    ws = getattr(request.state, "workspace", None)
+    ws_id = (
+        request.headers.get("x-workspace-id")
+        or (str(ws["id"]) if ws and isinstance(ws, dict) and "id" in ws else None)
+        or request.cookies.get("lake_workspace_id")
+        or request.cookies.get("lake_active_workspace")
+    )
+    ws_slug = (
+        request.headers.get("x-workspace-slug")
+        or (ws.get("slug") if ws and isinstance(ws, dict) else None)
+        or request.cookies.get("lake_workspace_slug")
+    )
+
+    headers: dict[str, str] = {}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    elif token:
+        headers["Authorization"] = f"Bearer {token}"
+    if ws_id:
+        headers["X-Workspace-Id"] = str(ws_id)
+    if ws_slug:
+        headers["X-Workspace-Slug"] = str(ws_slug)
+    content_type = request.headers.get("content-type")
+    if content_type:
+        headers["Content-Type"] = content_type
+
+    tail = f"/{subpath.lstrip('/')}" if subpath else ""
+    qs = str(request.url.query)
+    url = f"{BACKEND_URL}/api/catalogs/{catalog_slug}/ontology{tail}" + (f"?{qs}" if qs else "")
+    body = await request.body()
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.request(
+            request.method,
+            url,
+            headers=headers,
+            content=body if body else None,
+        )
+
+    out_headers: dict[str, str] = {}
+    if "content-disposition" in resp.headers:
+        out_headers["Content-Disposition"] = resp.headers["content-disposition"]
+    return Response(
+        content=resp.content,
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type", "application/json"),
+        headers=out_headers,
+    )
+
+
 @app.put("/api/workspaces/{workspace_id}/user-preferences/catalog-order")
 async def ui_put_catalog_order_preference(request: Request, workspace_id: str):
     token = request.cookies.get("lake_token")

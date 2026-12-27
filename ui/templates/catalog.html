@@ -173,7 +173,9 @@
   html[data-theme="light"] #export-toon-modal > div,
   html[data-theme="light"] #delete-table-modal > div,
   html[data-theme="light"] #delete-schema-modal > div,
-  html[data-theme="light"] #trash-drawer {
+  html[data-theme="light"] #trash-drawer,
+  html[data-theme="light"] #ontology-drawer,
+  html[data-theme="light"] #ontology-import-modal > div {
     background-color: #ffffff !important;
     border-color: #e5e7eb !important;
     color: #111827 !important;
@@ -507,6 +509,15 @@
         {% elif catalog.my_access == 'read' %}
         <span class="text-[10px] px-2 py-0.5 rounded-full border border-gray-700 text-gray-400 bg-gray-800/30 font-medium shrink-0">read</span>
         {% endif %}
+
+        <!-- Catalog Ontology & Certification Button (#627) -->
+        <button type="button"
+                onclick="event.stopPropagation(); openCatalogOntology('{{ catalog.slug }}', '{{ catalog.name }}', '{{ catalog.my_access or 'read' }}')"
+                class="btn-xs border border-indigo-500/35 hover:border-indigo-400/70 text-indigo-400 hover:text-indigo-300 hover:bg-indigo-500/10 px-2 py-1 rounded text-xs flex items-center gap-1 transition-colors ml-1 shrink-0"
+                title="Open Semantic Ontology & Certification for this catalog">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+          <span>Ontology</span>
+        </button>
 
         {% if catalog.my_access in ('owner', 'write') or (request.state.user and request.state.user.role in ('superadmin', 'admin')) %}
         <button type="button"
@@ -1054,6 +1065,10 @@
               class="px-3.5 py-2 text-xs font-semibold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition-colors">
         Vector Index
       </button>
+      <button type="button" onclick="switchDrawerTab('semantics')" id="tab-btn-semantics"
+              class="px-3.5 py-2 text-xs font-semibold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition-colors">
+        Semantics
+      </button>
       <button type="button" onclick="switchDrawerTab('snapshots')" id="tab-btn-snapshots"
               class="hidden px-3.5 py-2 text-xs font-semibold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition-colors flex items-center gap-1.5">
         <span>Snapshots</span>
@@ -1072,11 +1087,67 @@
     <div id="drawer-tab-details" class="hidden space-y-4"></div>
     <!-- Tab 4: Vector Index -->
     <div id="drawer-tab-vector" class="hidden space-y-4"></div>
-    <!-- Tab 5: Snapshots History -->
+    <!-- Tab 5: Semantics & Column Profiles (#627) -->
+    <div id="drawer-tab-semantics" class="hidden space-y-4"></div>
+    <!-- Tab 6: Snapshots History -->
     <div id="drawer-tab-snapshots" class="hidden space-y-4"></div>
   </div>
 </div>
 <div id="panel-overlay" class="hidden fixed inset-0 z-40 bg-black/40" onclick="closePanel()"></div>
+
+<!-- Catalog Ontology & Certification Slide-Over Drawer (#627) -->
+<div id="ontology-drawer" class="hidden fixed inset-y-0 right-0 z-50 w-full max-w-3xl bg-[#141417] border-l border-white/[0.08] shadow-2xl flex-col">
+  <div class="px-5 py-4 border-b border-white/[0.07] space-y-3 shrink-0">
+    <div class="flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="w-2.5 h-2.5 rounded-full bg-indigo-400 shrink-0"></span>
+        <h2 id="ontology-drawer-title" class="text-sm font-semibold text-gray-100 truncate">Semantic Ontology</h2>
+      </div>
+      <button type="button" onclick="closeCatalogOntology()" class="p-1.5 rounded text-gray-400 hover:text-gray-100 hover:bg-white/[0.06]" title="Close">✕</button>
+    </div>
+    <div id="ontology-controls-bar" class="flex flex-wrap items-center gap-2"></div>
+    <div class="flex items-center gap-4 border-b border-white/[0.06] -mb-4 pt-1">
+      <button type="button" id="ont-tab-terms" onclick="switchOntologySubTab('terms')" class="px-3 py-1.5 text-xs font-semibold border-b-2 border-indigo-500 text-indigo-400 transition-colors">
+        Glossary Terms <span id="ont-count-terms" class="ml-1 text-[10px] font-mono opacity-75">0</span>
+      </button>
+      <button type="button" id="ont-tab-relationships" onclick="switchOntologySubTab('relationships')" class="px-3 py-1.5 text-xs font-semibold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition-colors">
+        Join Graph <span id="ont-count-relationships" class="ml-1 text-[10px] font-mono opacity-75">0</span>
+      </button>
+      <button type="button" id="ont-tab-metrics" onclick="switchOntologySubTab('metrics')" class="px-3 py-1.5 text-xs font-semibold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition-colors">
+        Certified Metrics <span id="ont-count-metrics" class="ml-1 text-[10px] font-mono opacity-75">0</span>
+      </button>
+    </div>
+  </div>
+  <div id="ontology-drawer-body" class="flex-1 overflow-y-auto p-5"></div>
+</div>
+<div id="ontology-overlay" class="hidden fixed inset-0 z-40 bg-black/50" onclick="closeCatalogOntology()"></div>
+
+<!-- Import Apache Ossie YAML Modal (#627) -->
+<div id="ontology-import-modal" class="hidden fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4">
+  <div class="bg-[#1a1a1e] border border-white/[0.08] rounded-xl shadow-2xl w-full max-w-xl p-5 space-y-4">
+    <div class="flex items-center justify-between">
+      <h3 class="text-sm font-semibold text-gray-100">Import Apache Ossie YAML / JSON</h3>
+      <button type="button" onclick="closeOntologyImportModal()" class="text-gray-400 hover:text-gray-200">✕</button>
+    </div>
+    <form onsubmit="submitOntologyImport(event)" class="space-y-3">
+      <textarea id="ont-import-textarea" rows="12" required placeholder="ossie_version: '1.0'&#10;terms:&#10;  - name: Net Sales&#10;    description: Revenue after discounts" class="input-dark w-full font-mono text-xs p-3 rounded-lg"></textarea>
+      <div class="flex flex-wrap items-center gap-4 text-xs text-gray-300">
+        <label class="inline-flex items-center gap-1.5 cursor-pointer">
+          <input id="ont-import-replace" type="checkbox" class="rounded border-gray-600 bg-gray-900">
+          <span>Replace omitted draft items</span>
+        </label>
+        <label class="inline-flex items-center gap-1.5 cursor-pointer">
+          <input id="ont-import-force" type="checkbox" class="rounded border-gray-600 bg-gray-900">
+          <span>Force overwrite UI-certified items</span>
+        </label>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" onclick="closeOntologyImportModal()" class="px-3 py-1.5 text-xs rounded border border-white/[0.1] text-gray-300">Cancel</button>
+        <button type="submit" class="px-3.5 py-1.5 text-xs rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium">Import</button>
+      </div>
+    </form>
+  </div>
+</div>
 
 <!-- Create Catalog Modal -->
 <div id="create-catalog-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60">
@@ -3942,6 +4013,8 @@ window.addEventListener('keydown', (e) => {
     closeDeleteSchemaModal();
     closePurgeTrashModal();
     closeTrashDrawer();
+    if (typeof window.closeCatalogOntology === 'function') window.closeCatalogOntology();
+    if (typeof window.closeOntologyImportModal === 'function') window.closeOntologyImportModal();
   }
 });
 
@@ -3949,4 +4022,5 @@ window.addEventListener('DOMContentLoaded', () => {
   initCatalogDragAndDrop();
 });
 </script>
+<script src="/static/js/controllers/ontology.js"></script>
 {% endblock %}

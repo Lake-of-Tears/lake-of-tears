@@ -489,7 +489,7 @@ document.addEventListener('alpine:init', () => {
 
     switchTab(tab) {
       this.activeTab = tab;
-      ['columns', 'sample', 'details', 'vector', 'snapshots'].forEach(t => {
+      ['columns', 'sample', 'details', 'vector', 'semantics', 'snapshots'].forEach(t => {
         const btn = document.getElementById('tab-btn-' + t);
         const content = document.getElementById('drawer-tab-' + t);
         if (!btn || !content) return;
@@ -504,6 +504,15 @@ document.addEventListener('alpine:init', () => {
 
       if (tab === 'sample') {
         this.loadSampleData();
+      } else if (tab === 'semantics') {
+        if (typeof window.loadTableSemanticsTab === 'function') {
+          window.loadTableSemanticsTab(
+            this.currentCatId || this.currentCatIdent || window.currentCatId,
+            this.currentSchIdent || window.currentSchIdent,
+            this.currentTableIdent || (this.currentTableData && this.currentTableData.slug) || window.currentTableIdent,
+            this.currentTableId || window.currentTableId
+          );
+        }
       } else if (tab === 'snapshots') {
         this.loadSnapshotsHistory();
       }
