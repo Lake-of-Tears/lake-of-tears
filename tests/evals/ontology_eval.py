@@ -68,10 +68,18 @@ def build_benchmark_environment(base_dir: Path) -> dict[str, Any]:
                 "shift_id": [f"SH-{i}" for i in range(1, 13)],
                 "store_id": ["291"] * 12,
                 "business_date": [
-                    "2026-10-01", "2026-10-01", "2026-10-01",
-                    "2026-10-02", "2026-10-02", "2026-10-02",
-                    "2026-10-03", "2026-10-03", "2026-10-03",
-                    "2026-10-04", "2026-10-04", "2026-10-04",
+                    "2026-10-01",
+                    "2026-10-01",
+                    "2026-10-01",
+                    "2026-10-02",
+                    "2026-10-02",
+                    "2026-10-02",
+                    "2026-10-03",
+                    "2026-10-03",
+                    "2026-10-03",
+                    "2026-10-04",
+                    "2026-10-04",
+                    "2026-10-04",
                 ],
                 "role_name": ["BOH", "FOH", "BOH"] * 4,
                 "labor_cost": [180.0, 140.0, 170.0] * 4,
@@ -225,7 +233,9 @@ def build_benchmark_environment(base_dir: Path) -> dict[str, Any]:
                     "grain": "one row per store_id per business_date",
                     "primary_keys": ["store_id", "business_date"],
                     "priority": 1,
-                    "business_rules": ["Filter cogs_covered = true for COGS percentage calculations"],
+                    "business_rules": [
+                        "Filter cogs_covered = true for COGS percentage calculations"
+                    ],
                     "certification_status": "certified",
                 },
                 {
@@ -328,11 +338,12 @@ def run_offline_eval() -> dict[str, Any]:
         val_typo = guardrails.validate_sql_against_catalog(
             "SELECT SUM(net_salez) FROM gold.fact_daily_sales", schema_index
         )
-        ok_typo = (
-            not val_typo["ok"]
-            and any("net_sales" in (e.get("suggestions") or []) for e in val_typo["errors"])
+        ok_typo = not val_typo["ok"] and any(
+            "net_sales" in (e.get("suggestions") or []) for e in val_typo["errors"]
         )
-        checks.append({"name": "fuzzy_column_typo", "passed": ok_typo, "detail": val_typo["errors"]})
+        checks.append(
+            {"name": "fuzzy_column_typo", "passed": ok_typo, "detail": val_typo["errors"]}
+        )
 
         # 2. Join-fanout detection on naive 1:N join
         fanout_naive = guardrails.detect_join_fanout(
@@ -357,7 +368,9 @@ def run_offline_eval() -> dict[str, Any]:
             schema_index,
         )
         ok_cte = len(fanout_cte) == 0
-        checks.append({"name": "preaggregated_cte_no_false_positive", "passed": ok_cte, "detail": fanout_cte})
+        checks.append(
+            {"name": "preaggregated_cte_no_false_positive", "passed": ok_cte, "detail": fanout_cte}
+        )
 
         # 4. Zero false positives on COUNT(DISTINCT ...)
         fanout_cd = guardrails.detect_join_fanout(
@@ -365,17 +378,15 @@ def run_offline_eval() -> dict[str, Any]:
             "JOIN silver.fact_labor_shifts l ON s.store_id = l.store_id",
             schema_index,
         )
-        checks.append({"name": "count_distinct_no_false_positive", "passed": len(fanout_cd) == 0, "detail": fanout_cd})
+        checks.append(
+            {
+                "name": "count_distinct_no_false_positive",
+                "passed": len(fanout_cd) == 0,
+                "detail": fanout_cd,
+            }
+        )
 
         # 5. Empty-result filter probe ('Paper' -> ['Food', 'Paper & Packaging'])
-        exec_empty = ai_service.execute_sql_query(
-            "SELECT SUM(invoice_amount) FROM gold.fact_cogs_invoices WHERE cogs_category = 'Paper'",
-            catalogs=catalogs,
-            read_only=True,
-            workspace_slug=ws.slug,
-            is_superadmin=True,
-        )
-        # Note: SUM() returns 1 row with NULL; test row-returning filter query returning 0 rows
         exec_zero = ai_service.execute_sql_query(
             "SELECT * FROM gold.fact_cogs_invoices WHERE cogs_category = 'Paper'",
             catalogs=catalogs,
@@ -406,7 +417,13 @@ def run_offline_eval() -> dict[str, Any]:
             and exec_dep["row_count"] == 2
             and any(w.get("code") == "deprecated_table" for w in (exec_dep.get("warnings") or []))
         )
-        checks.append({"name": "deprecated_table_nonblocking_warning", "passed": ok_dep, "detail": exec_dep.get("warnings")})
+        checks.append(
+            {
+                "name": "deprecated_table_nonblocking_warning",
+                "passed": ok_dep,
+                "detail": exec_dep.get("warnings"),
+            }
+        )
 
         # 7. Shortest-path join routing across 2 hops (dim_store -> fact_daily_sales -> fact_labor_shifts)
         jp = service.find_join_path(db, cat, ["gold.dim_store", "silver.fact_labor_shifts"])
@@ -432,21 +449,49 @@ def run_offline_eval() -> dict[str, Any]:
 
 LIVE_BENCHMARK_QUESTIONS: list[dict[str, Any]] = [
     {"id": "q1", "question": "What are total covered net sales?", "expected": 10500.0},
-    {"id": "q2", "question": "Compare daily net sales and total labor cost by business date without double counting sales.", "expected": 13700.0},
-    {"id": "q3", "question": "How much did we spend on Paper packaging invoices?", "expected": 280.0},
+    {
+        "id": "q2",
+        "question": "Compare daily net sales and total labor cost by business date without double counting sales.",
+        "expected": 13700.0,
+    },
+    {
+        "id": "q3",
+        "question": "How much did we spend on Paper packaging invoices?",
+        "expected": 280.0,
+    },
     {"id": "q4", "question": "What is the total Food COGS spend?", "expected": 1560.0},
     {"id": "q5", "question": "Show total net sales by store name.", "expected": 13700.0},
     {"id": "q6", "question": "What is the labor cost for BOH shifts?", "expected": 1400.0},
     {"id": "q7", "question": "What is the labor cost for FOH shifts?", "expected": 560.0},
-    {"id": "q8", "question": "List net sales on 2026-10-01 using the canonical non-deprecated sales table.", "expected": 3000.0},
-    {"id": "q9", "question": "How many total shifts were worked across all days?", "expected": 12.0},
-    {"id": "q10", "question": "What is the average daily net sales across all business dates?", "expected": 3425.0},
-    {"id": "q11", "question": "What is total COGS spend (Food plus Paper & Packaging)?", "expected": 1840.0},
+    {
+        "id": "q8",
+        "question": "List net sales on 2026-10-01 using the canonical non-deprecated sales table.",
+        "expected": 3000.0,
+    },
+    {
+        "id": "q9",
+        "question": "How many total shifts were worked across all days?",
+        "expected": 12.0,
+    },
+    {
+        "id": "q10",
+        "question": "What is the average daily net sales across all business dates?",
+        "expected": 3425.0,
+    },
+    {
+        "id": "q11",
+        "question": "What is total COGS spend (Food plus Paper & Packaging)?",
+        "expected": 1840.0,
+    },
     {"id": "q12", "question": "What is total sales for the Denver region?", "expected": 13700.0},
     {"id": "q13", "question": "How many days have cogs_covered = true?", "expected": 3.0},
     {"id": "q14", "question": "What is total labor cost across all shifts?", "expected": 1960.0},
     {"id": "q15", "question": "What is the highest single day net sales?", "expected": 4000.0},
-    {"id": "q16", "question": "Show net sales and total COGS invoice amount on 2026-10-01 without fanout.", "expected": 3000.0},
+    {
+        "id": "q16",
+        "question": "Show net sales and total COGS invoice amount on 2026-10-01 without fanout.",
+        "expected": 3000.0,
+    },
 ]
 
 

@@ -25,7 +25,7 @@ from models import (
     SemanticTermMapping,
 )
 from sqlalchemy.orm import Session
-from table_scan import ensure_iceberg_loaded, is_iceberg, table_scan_for
+from table_scan import is_iceberg, table_scan_for
 
 from . import profiler, service
 
@@ -135,9 +135,7 @@ def _build_table_extraction_prompt(
     )
 
 
-def _format_col_for_prompt(
-    name: str, dtype: str, prof: CatalogColumnProfile | None
-) -> str:
+def _format_col_for_prompt(name: str, dtype: str, prof: CatalogColumnProfile | None) -> str:
     parts = [f"- {name} ({dtype})"]
     if prof is not None:
         if prof.semantic_role == "pii":
@@ -335,23 +333,27 @@ def compile_catalog_sync(
         if sem_by_tbl.get(t.id) is None or sem_by_tbl[t.id].certification_status != "certified"
     ]
 
-    state = job_record if job_record is not None else {
-        "job_id": str(uuid.uuid4()),
-        "catalog_id": str(catalog.id),
-        "catalog_slug": catalog.slug,
-        "status": "running",
-        "tables_total": len(target_tables),
-        "tables_done": 0,
-        "tables_skipped_certified": len(all_tables) - len(target_tables),
-        "terms_drafted": 0,
-        "metrics_drafted": 0,
-        "relationships_verified": 0,
-        "relationships_rejected": 0,
-        "warnings": [],
-        "error": None,
-        "started_at": datetime.now(UTC).isoformat(),
-        "finished_at": None,
-    }
+    state = (
+        job_record
+        if job_record is not None
+        else {
+            "job_id": str(uuid.uuid4()),
+            "catalog_id": str(catalog.id),
+            "catalog_slug": catalog.slug,
+            "status": "running",
+            "tables_total": len(target_tables),
+            "tables_done": 0,
+            "tables_skipped_certified": len(all_tables) - len(target_tables),
+            "terms_drafted": 0,
+            "metrics_drafted": 0,
+            "relationships_verified": 0,
+            "relationships_rejected": 0,
+            "warnings": [],
+            "error": None,
+            "started_at": datetime.now(UTC).isoformat(),
+            "finished_at": None,
+        }
+    )
     state["tables_total"] = len(target_tables)
     state["tables_skipped_certified"] = len(all_tables) - len(target_tables)
 
@@ -462,9 +464,7 @@ def compile_catalog_sync(
                     slug=t_slug,
                     description=str(term_item.get("description") or "").strip(),
                     synonyms=[
-                        str(s).strip()
-                        for s in (term_item.get("synonyms") or [])
-                        if str(s).strip()
+                        str(s).strip() for s in (term_item.get("synonyms") or []) if str(s).strip()
                     ],
                     source="auto",
                     managed_by="auto",
@@ -485,7 +485,11 @@ def compile_catalog_sync(
 
         # Starter Metrics (draft, validated read-only)
         for m_item in parsed.get("metrics") or []:
-            if not isinstance(m_item, dict) or not m_item.get("name") or not m_item.get("sql_expression"):
+            if (
+                not isinstance(m_item, dict)
+                or not m_item.get("name")
+                or not m_item.get("sql_expression")
+            ):
                 continue
             m_name = str(m_item["name"]).strip()
             m_slug = service.slugify_name(m_name)

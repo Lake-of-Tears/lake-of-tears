@@ -153,7 +153,9 @@ def test_profiler_parquet_stats_pii_and_failure_isolation(prof_env):
     orders = prof_env["orders"]
 
     # Read-only user gets 403
-    assert client.post("/api/catalogs/store_ops/ontology/profile", headers=h_reader).status_code == 403
+    assert (
+        client.post("/api/catalogs/store_ops/ontology/profile", headers=h_reader).status_code == 403
+    )
 
     # Writer triggers profiling -> orders succeeds, broken_table skips cleanly
     resp = client.post("/api/catalogs/store_ops/ontology/profile", headers=h_writer)
@@ -397,7 +399,12 @@ def test_ontology_maintenance_dag_loads_and_executes(monkeypatch):
                 ]
             }
         if path.endswith("/profile"):
-            return {"tables_profiled": 2, "tables_total": 2, "columns_profiled": 10, "pii_columns_redacted": 1}
+            return {
+                "tables_profiled": 2,
+                "tables_total": 2,
+                "columns_profiled": 10,
+                "pii_columns_redacted": 1,
+            }
         if path.endswith("/compile"):
             return {"status": "completed"}
         return {}

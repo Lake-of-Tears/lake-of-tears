@@ -36,7 +36,6 @@ from models import (  # noqa: E402
     CatalogSchema,
     CatalogTable,
     SemanticRelationship,
-    SemanticTerm,
     User,
     Workspace,
     WorkspaceMember,
@@ -169,8 +168,12 @@ def test_compile_acl_and_unconfigured_provider_guard(comp_env):
     h_reader = comp_env["headers"](comp_env["reader"])
 
     # Read and write users get 403
-    assert client.post("/api/catalogs/comp_cat/ontology/compile", headers=h_reader).status_code == 403
-    assert client.post("/api/catalogs/comp_cat/ontology/compile", headers=h_writer).status_code == 403
+    assert (
+        client.post("/api/catalogs/comp_cat/ontology/compile", headers=h_reader).status_code == 403
+    )
+    assert (
+        client.post("/api/catalogs/comp_cat/ontology/compile", headers=h_writer).status_code == 403
+    )
 
     # Owner gets 503 with clear guidance when no AI provider is configured
     r_unconf = client.post(
@@ -199,9 +202,7 @@ def test_auto_compiler_respects_certified_and_verifies_fks_in_duckdb(comp_env, m
         json={"name": "Net Sales", "description": "Certified human revenue term"},
         headers=h_owner,
     ).json()
-    client.post(
-        f"/api/catalogs/comp_cat/ontology/term/{cert_term['id']}/certify", headers=h_owner
-    )
+    client.post(f"/api/catalogs/comp_cat/ontology/term/{cert_term['id']}/certify", headers=h_owner)
 
     class _FakeAIProvider:
         embedding_model = "mock-embed-1"
@@ -277,7 +278,9 @@ def test_auto_compiler_respects_certified_and_verifies_fks_in_duckdb(comp_env, m
                 }
             )
 
-    monkeypatch.setattr("ai_providers.registry.get_active_provider", lambda db=None: _FakeAIProvider())
+    monkeypatch.setattr(
+        "ai_providers.registry.get_active_provider", lambda db=None: _FakeAIProvider()
+    )
 
     r_comp = client.post(
         "/api/catalogs/comp_cat/ontology/compile",
@@ -295,9 +298,7 @@ def test_auto_compiler_respects_certified_and_verifies_fks_in_duckdb(comp_env, m
     assert job["relationships_rejected"] == 1
 
     # Job status endpoint works
-    r_job = client.get(
-        f"/api/catalogs/comp_cat/ontology/jobs/{job['job_id']}", headers=h_owner
-    )
+    r_job = client.get(f"/api/catalogs/comp_cat/ontology/jobs/{job['job_id']}", headers=h_owner)
     assert r_job.status_code == 200
     assert r_job.json()["relationships_verified"] == 1
 

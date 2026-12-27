@@ -187,7 +187,12 @@ def _is_file_or_function_table(table_node: exp.Table) -> bool:
     name = _norm(table_node.name)
     if not name:
         return True
-    if name.startswith("s3://") or name.startswith("file://") or "/" in name or name.endswith(".parquet"):
+    if (
+        name.startswith("s3://")
+        or name.startswith("file://")
+        or "/" in name
+        or name.endswith(".parquet")
+    ):
         return True
     return False
 
@@ -256,9 +261,7 @@ def validate_sql_against_catalog(
         return {"ok": True, "errors": errors, "warnings": warnings}
 
     all_tables = schema_index["tables"]
-    all_table_names = sorted(
-        set(all_tables.keys()) | set(schema_index["bare_to_canonical"].keys())
-    )
+    all_table_names = sorted(set(all_tables.keys()) | set(schema_index["bare_to_canonical"].keys()))
 
     for stmt in statements:
         if not isinstance(stmt, exp.Select | exp.Union):
@@ -368,9 +371,7 @@ def validate_sql_against_catalog(
                         continue
                     if col_name not in known_cols:
                         valid_names = [m["name"] for m in known_cols.values()]
-                        sugg = difflib.get_close_matches(
-                            col.name, valid_names, n=3, cutoff=0.6
-                        )
+                        sugg = difflib.get_close_matches(col.name, valid_names, n=3, cutoff=0.6)
                         hint = (
                             f"Unknown column '{col.name}' on '{canon}'. Did you mean {', '.join(sugg)}?"
                             if sugg
@@ -397,9 +398,7 @@ def validate_sql_against_catalog(
                             union_cols[k] = m["name"]
                     if col_name not in union_cols:
                         valid_names = list(union_cols.values())
-                        sugg = difflib.get_close_matches(
-                            col.name, valid_names, n=3, cutoff=0.6
-                        )
+                        sugg = difflib.get_close_matches(col.name, valid_names, n=3, cutoff=0.6)
                         target_lbl = (
                             resolved_real_tables[0]
                             if len(resolved_real_tables) == 1
@@ -478,8 +477,6 @@ def _lookup_relationship_cardinality(
     for rel in schema_index.get("relationships") or []:
         rl = _norm(rel.get("left_table"))
         rr = _norm(rel.get("right_table"))
-        rl_bare = rl.split(".")[-1]
-        rr_bare = rr.split(".")[-1]
         card = str(rel.get("cardinality") or "N:1").upper()
         if rl in (left_canon, left_bare) and rr in (right_canon, right_bare):
             return card
@@ -637,7 +634,8 @@ def detect_join_fanout(
                         owners = [
                             canon
                             for canon in {base_canon, *(p[1] for p in join_pairs)}
-                            if canon and cn in schema_index["tables"].get(canon, {}).get("columns", {})
+                            if canon
+                            and cn in schema_index["tables"].get(canon, {}).get("columns", {})
                         ]
                         if len(owners) == 1:
                             agg_tables.add(owners[0])
@@ -761,7 +759,9 @@ def probe_empty_result_filters(
             if not select_tables:
                 continue
 
-            def _resolve_col_profile(col_node: exp.Column) -> tuple[str | None, dict[str, Any] | None]:
+            def _resolve_col_profile(
+                col_node: exp.Column,
+            ) -> tuple[str | None, dict[str, Any] | None]:
                 cn = _norm(col_node.name)
                 tq = _norm(col_node.table)
                 if tq and tq in alias_to_canon:
@@ -809,9 +809,17 @@ def probe_empty_result_filters(
 
             # Check EQ: col = 'lit' or 'lit' = col
             for eq in where.find_all(exp.EQ):
-                if isinstance(eq.left, exp.Column) and isinstance(eq.right, exp.Literal) and eq.right.is_string:
+                if (
+                    isinstance(eq.left, exp.Column)
+                    and isinstance(eq.right, exp.Literal)
+                    and eq.right.is_string
+                ):
                     _check_literal(eq.left, str(eq.right.this))
-                elif isinstance(eq.right, exp.Column) and isinstance(eq.left, exp.Literal) and eq.left.is_string:
+                elif (
+                    isinstance(eq.right, exp.Column)
+                    and isinstance(eq.left, exp.Literal)
+                    and eq.left.is_string
+                ):
                     _check_literal(eq.right, str(eq.left.this))
 
             # Check IN: col IN ('a', 'b')
@@ -883,10 +891,7 @@ def check_narrative_number_grounding(
         # Ignore small integers (list numbering, ranks, counts <= 12) and calendar years (1900..2100)
         if abs(num) <= 12 or (1900 <= num <= 2100 and num.is_integer()):
             continue
-        matched = any(
-            abs(num - g) <= max(1.0, abs(g) * 0.02)
-            for g in all_allowed
-        )
+        matched = any(abs(num - g) <= max(1.0, abs(g) * 0.02) for g in all_allowed)
         if not matched:
             mismatches.append(raw_tok)
 
@@ -896,7 +901,9 @@ def check_narrative_number_grounding(
             t
             for t in cited_tokens
             if abs(float(t.replace(",", ""))) > 12
-            and not (1900 <= float(t.replace(",", "")) <= 2100 and float(t.replace(",", "")).is_integer())
+            and not (
+                1900 <= float(t.replace(",", "")) <= 2100 and float(t.replace(",", "")).is_integer()
+            )
         ]
         if large_cited and len(mismatches) == len(large_cited):
             return False, mismatches

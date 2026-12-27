@@ -225,7 +225,9 @@ def parse_ossie_or_json(content: str | dict[str, Any], fmt: str = "ossie") -> di
                 "name": name,
                 "slug": _clean_str(item.get("slug")) or None,
                 "description": _clean_str(item.get("description")),
-                "synonyms": [str(s).strip() for s in (item.get("synonyms") or []) if str(s).strip()],
+                "synonyms": [
+                    str(s).strip() for s in (item.get("synonyms") or []) if str(s).strip()
+                ],
                 "certification_status": _clean_str(item.get("certification_status")) or None,
                 "mappings": mappings,
             }
@@ -344,7 +346,9 @@ def _normalize_table_entry(item: dict[str, Any]) -> dict[str, Any]:
         "table_slug": table_slug,
         "description": _clean_str(item.get("description")) or None,
         "grain": _clean_str(item.get("grain")) or None,
-        "primary_keys": [str(k).strip() for k in (item.get("primary_keys") or []) if str(k).strip()],
+        "primary_keys": [
+            str(k).strip() for k in (item.get("primary_keys") or []) if str(k).strip()
+        ],
         "priority": int(item.get("priority", 2)),
         "deprecated": bool(item.get("deprecated", False)),
         "use_instead": _clean_str(item.get("use_instead")) or None,
@@ -423,7 +427,10 @@ def export_ontology_toon(
     toon_terms: list[dict[str, Any]] = []
     for term in sorted(
         ontology_payload.get("terms") or [],
-        key=lambda x: (status_rank.get(x.get("certification_status", "draft"), 2), x.get("slug", "")),
+        key=lambda x: (
+            status_rank.get(x.get("certification_status", "draft"), 2),
+            x.get("slug", ""),
+        ),
     ):
         mapped = [
             (
@@ -475,7 +482,10 @@ def export_ontology_toon(
     toon_metrics: list[dict[str, Any]] = []
     for m in sorted(
         ontology_payload.get("metrics") or [],
-        key=lambda x: (status_rank.get(x.get("certification_status", "draft"), 2), x.get("slug", "")),
+        key=lambda x: (
+            status_rank.get(x.get("certification_status", "draft"), 2),
+            x.get("slug", ""),
+        ),
     ):
         toon_metrics.append(
             {

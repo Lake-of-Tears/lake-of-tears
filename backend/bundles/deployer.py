@@ -1469,15 +1469,14 @@ class BundleDeployer:
             # 7b. Sync optional declarative Semantic Ontology block (#625)
             ontology_block = bundle_spec.ontology or bundle_spec.resources.ontology
             if ontology_block is not None:
+                active_target_spec = bundle_spec.targets.get(target)
                 target_cat_name = (
                     ontology_block.catalog
-                    or (target_spec.default_catalog if target_spec else None)
+                    or (active_target_spec.default_catalog if active_target_spec else None)
                     or (next(iter(catalog_lookup.keys()), None))
                 )
                 target_cat = (
-                    catalog_lookup.get(target_cat_name.lower())
-                    if target_cat_name
-                    else None
+                    catalog_lookup.get(target_cat_name.lower()) if target_cat_name else None
                 )
                 if target_cat is None and target_cat_name:
                     target_cat = (
@@ -1511,9 +1510,7 @@ class BundleDeployer:
                         fmt="json",
                         managed_by="bundle",
                         replace=bool(ontology_block.replace),
-                        force_overwrite_certified=bool(
-                            ontology_block.force_overwrite_certified
-                        ),
+                        force_overwrite_certified=bool(ontology_block.force_overwrite_certified),
                         user_id=user.id,
                         commit=False,
                     )

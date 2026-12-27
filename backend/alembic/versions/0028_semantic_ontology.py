@@ -64,9 +64,7 @@ def upgrade() -> None:
             server_default=sa.text("'[]'::jsonb"),
         ),
         sa.Column("priority", sa.SmallInteger(), nullable=False, server_default=sa.text("2")),
-        sa.Column(
-            "deprecated", sa.Boolean(), nullable=False, server_default=sa.text("false")
-        ),
+        sa.Column("deprecated", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("use_instead", sa.Text(), nullable=True),
         sa.Column(
             "business_rules",
@@ -80,9 +78,7 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("'[]'::jsonb"),
         ),
-        sa.Column(
-            "managed_by", sa.String(length=16), nullable=False, server_default="ui"
-        ),
+        sa.Column("managed_by", sa.String(length=16), nullable=False, server_default="ui"),
         sa.Column(
             "certification_status",
             sa.String(length=16),
@@ -118,15 +114,11 @@ def upgrade() -> None:
         sa.Column("semantic_role", sa.String(length=32), nullable=True),
         sa.Column("null_rate", sa.Float(), nullable=True),
         sa.Column("distinct_ratio", sa.Float(), nullable=True),
-        sa.Column(
-            "is_unique", sa.Boolean(), nullable=False, server_default=sa.text("false")
-        ),
+        sa.Column("is_unique", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("distinct_values", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("sample_values", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("date_format", sa.String(length=64), nullable=True),
-        sa.Column(
-            "certified", sa.Boolean(), nullable=False, server_default=sa.text("false")
-        ),
+        sa.Column("certified", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("profiled_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "updated_at",
@@ -235,9 +227,7 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("false"),
         ),
-        sa.Column(
-            "is_default", sa.Boolean(), nullable=False, server_default=sa.text("true")
-        ),
+        sa.Column("is_default", sa.Boolean(), nullable=False, server_default=sa.text("true")),
         sa.Column("managed_by", sa.String(length=16), nullable=False, server_default="ui"),
         sa.Column(
             "certification_status",
@@ -359,30 +349,20 @@ def downgrade() -> None:
     op.drop_index(
         op.f("ix_semantic_relationships_left_table_id"), table_name="semantic_relationships"
     )
-    op.drop_index(
-        op.f("ix_semantic_relationships_catalog_id"), table_name="semantic_relationships"
-    )
+    op.drop_index(op.f("ix_semantic_relationships_catalog_id"), table_name="semantic_relationships")
     op.drop_table("semantic_relationships")
 
-    op.drop_index(
-        op.f("ix_semantic_term_mappings_table_id"), table_name="semantic_term_mappings"
-    )
-    op.drop_index(
-        op.f("ix_semantic_term_mappings_term_id"), table_name="semantic_term_mappings"
-    )
+    op.drop_index(op.f("ix_semantic_term_mappings_table_id"), table_name="semantic_term_mappings")
+    op.drop_index(op.f("ix_semantic_term_mappings_term_id"), table_name="semantic_term_mappings")
     op.drop_table("semantic_term_mappings")
 
     op.drop_index(op.f("ix_semantic_terms_catalog_id"), table_name="semantic_terms")
     op.drop_table("semantic_terms")
 
-    op.drop_index(
-        op.f("ix_catalog_column_profiles_table_id"), table_name="catalog_column_profiles"
-    )
+    op.drop_index(op.f("ix_catalog_column_profiles_table_id"), table_name="catalog_column_profiles")
     op.drop_table("catalog_column_profiles")
 
-    op.drop_index(
-        op.f("ix_catalog_table_semantics_table_id"), table_name="catalog_table_semantics"
-    )
+    op.drop_index(op.f("ix_catalog_table_semantics_table_id"), table_name="catalog_table_semantics")
     op.drop_table("catalog_table_semantics")
 
     op.drop_table("catalog_ontology_settings")

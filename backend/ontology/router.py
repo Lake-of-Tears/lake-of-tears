@@ -146,17 +146,13 @@ def export_catalog_ontology(
         return Response(
             content=ossie.export_ontology_toon(payload),
             media_type="text/plain; charset=utf-8",
-            headers={
-                "Content-Disposition": f'attachment; filename="{catalog.slug}_ontology.toon"'
-            },
+            headers={"Content-Disposition": f'attachment; filename="{catalog.slug}_ontology.toon"'},
         )
     if fmt in ("ossie", "yaml"):
         return Response(
             content=ossie.export_ossie_yaml(payload),
             media_type="application/x-yaml; charset=utf-8",
-            headers={
-                "Content-Disposition": f'attachment; filename="{catalog.slug}_ossie.yaml"'
-            },
+            headers={"Content-Disposition": f'attachment; filename="{catalog.slug}_ossie.yaml"'},
         )
     return payload
 
@@ -636,11 +632,7 @@ def test_metric_sql(
         test_sql = expr
     elif metric.base_table is not None:
         fq = service.table_fq_name(metric.base_table)
-        where = (
-            " WHERE " + " AND ".join(metric.required_filters)
-            if metric.required_filters
-            else ""
-        )
+        where = " WHERE " + " AND ".join(metric.required_filters) if metric.required_filters else ""
         test_sql = f"SELECT {expr} AS {metric.slug} FROM {fq}{where} LIMIT 10"
     else:
         test_sql = f"SELECT {expr} AS {metric.slug}"
@@ -786,9 +778,7 @@ def _require_internal_secret(x_internal_secret: str | None = Header(default=None
     if not x_internal_secret or not hmac.compare_digest(
         x_internal_secret.encode("utf-8"), SECRET_KEY.encode("utf-8")
     ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Invalid internal secret"
-        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid internal secret")
 
 
 @internal_router.get("/catalogs", dependencies=[Depends(_require_internal_secret)])
@@ -833,16 +823,12 @@ def run_internal_catalog_profile(
     from . import profiler
 
     catalog = (
-        db.query(Catalog)
-        .filter(Catalog.id == catalog_id, Catalog.deleted_at.is_(None))
-        .first()
+        db.query(Catalog).filter(Catalog.id == catalog_id, Catalog.deleted_at.is_(None)).first()
     )
     if catalog is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catalog not found")
     req = payload or ProfileRequest()
-    return profiler.profile_catalog(
-        db, catalog, table_ids=req.table_ids, dry_run=req.dry_run
-    )
+    return profiler.profile_catalog(db, catalog, table_ids=req.table_ids, dry_run=req.dry_run)
 
 
 @internal_router.post(
@@ -856,9 +842,7 @@ def run_internal_catalog_compile(
     from . import compiler
 
     catalog = (
-        db.query(Catalog)
-        .filter(Catalog.id == catalog_id, Catalog.deleted_at.is_(None))
-        .first()
+        db.query(Catalog).filter(Catalog.id == catalog_id, Catalog.deleted_at.is_(None)).first()
     )
     if catalog is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catalog not found")

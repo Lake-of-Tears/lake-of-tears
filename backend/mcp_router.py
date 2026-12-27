@@ -886,7 +886,9 @@ def _execute_mcp_tool(
                         "toon": ont_ossie.export_ontology_toon(payload),
                     }
                 )
-            return _tool_success({"ok": True, "catalog": cat_row.slug, "format": "json", "ontology": payload})
+            return _tool_success(
+                {"ok": True, "catalog": cat_row.slug, "format": "json", "ontology": payload}
+            )
 
         if tool_name == "search_semantic_terms":
             query_str = str(arguments.get("query") or "").strip()
@@ -903,10 +905,10 @@ def _execute_mcp_tool(
                 workspace_slug=ws_slug,
                 catalog_filter=cat_filter,
             )
+            import uuid as _uuid
+
             from models import Catalog
             from ontology import service as ont_service
-
-            import uuid as _uuid
 
             all_hits: list[dict[str, Any]] = []
             for c_dict in scope["catalogs"]:
@@ -915,9 +917,7 @@ def _execute_mcp_tool(
                 )
                 if cat_row is None:
                     continue
-                hits = ont_service.search_ontology(
-                    db, cat_row, query_str, kinds=kinds, top_k=top_k
-                )
+                hits = ont_service.search_ontology(db, cat_row, query_str, kinds=kinds, top_k=top_k)
                 for h in hits:
                     item = h.model_dump()
                     item["catalog"] = cat_row.slug
@@ -937,9 +937,7 @@ def _execute_mcp_tool(
             cat_name = str(arguments.get("catalog") or "").strip()
             tables_arg = arguments.get("tables") or []
             if not cat_name or not isinstance(tables_arg, list) or len(tables_arg) < 2:
-                return _tool_error(
-                    "catalog and at least 2 tables are required.", status_code=400
-                )
+                return _tool_error("catalog and at least 2 tables are required.", status_code=400)
             ws_slug = (arguments.get("workspace_slug") or "").strip() or None
             scope = ai_service.resolve_user_ai_scope(
                 db=db,
@@ -949,10 +947,10 @@ def _execute_mcp_tool(
             )
             if not scope["catalogs"]:
                 return _tool_error(f"Catalog '{cat_name}' not found.", status_code=404)
+            import uuid as _uuid
+
             from models import Catalog
             from ontology import service as ont_service
-
-            import uuid as _uuid
 
             cat_row = (
                 db.query(Catalog)

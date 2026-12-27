@@ -37,10 +37,6 @@ from models import (  # noqa: E402
     Catalog,
     CatalogSchema,
     CatalogTable,
-    CatalogTableSemantics,
-    SemanticMetric,
-    SemanticRelationship,
-    SemanticTerm,
     User,
     Workspace,
     WorkspaceMember,
@@ -94,9 +90,7 @@ def ontology_env(monkeypatch):
         ]
     )
 
-    cat = Catalog(
-        id=uuid.uuid4(), name="TMD 291", slug="tmd_291", owner_workspace_id=ws.id
-    )
+    cat = Catalog(id=uuid.uuid4(), name="TMD 291", slug="tmd_291", owner_workspace_id=ws.id)
     db.add(cat)
     db.flush()
     gold = CatalogSchema(catalog_id=cat.id, name="gold", slug="gold", tier="gold")
@@ -191,7 +185,9 @@ def test_acl_matrix_and_certification_lock(ont_env):
 
     # Reader can read, search, export, view settings, but cannot create/edit
     assert client.get("/api/catalogs/tmd_291/ontology", headers=h_reader).status_code == 200
-    assert client.get("/api/catalogs/tmd_291/ontology/settings", headers=h_reader).status_code == 200
+    assert (
+        client.get("/api/catalogs/tmd_291/ontology/settings", headers=h_reader).status_code == 200
+    )
     assert (
         client.post(
             "/api/catalogs/tmd_291/ontology/terms",
@@ -241,9 +237,7 @@ def test_acl_matrix_and_certification_lock(ont_env):
     )
 
     # Owner certifies term
-    r_cert = client.post(
-        f"/api/catalogs/tmd_291/ontology/term/{term_id}/certify", headers=h_owner
-    )
+    r_cert = client.post(f"/api/catalogs/tmd_291/ontology/term/{term_id}/certify", headers=h_owner)
     assert r_cert.status_code == 200
     assert r_cert.json()["certification_status"] == "certified"
 
@@ -420,7 +414,9 @@ def test_metadata_embeddings_and_search_fallback(ont_env, monkeypatch):
         def embed_texts(self, texts, *, query=False):
             return [[0.9, 0.1, 0.0] if "margin" in t.lower() else [0.1, 0.9, 0.0] for t in texts]
 
-    monkeypatch.setattr("ai_providers.registry.get_active_provider", lambda db=None: _FakeProvider())
+    monkeypatch.setattr(
+        "ai_providers.registry.get_active_provider", lambda db=None: _FakeProvider()
+    )
     r_m = client.post(
         "/api/catalogs/tmd_291/ontology/metrics",
         json={
@@ -510,9 +506,7 @@ def test_lab_bundle_ontology_deploy_protects_ui_certified(ont_env):
         json={"name": "Net Sales", "description": "UI certified definition"},
         headers=h_owner,
     ).json()
-    client.post(
-        f"/api/catalogs/tmd_291/ontology/term/{ui_term['id']}/certify", headers=h_owner
-    )
+    client.post(f"/api/catalogs/tmd_291/ontology/term/{ui_term['id']}/certify", headers=h_owner)
 
     manifest = yaml.safe_dump(
         {

@@ -3213,9 +3213,7 @@ def update_table(
         }
         new_defs = [c.model_dump() for c in req.column_defs]
         new_cols = {
-            str(c.get("name")).lower()
-            for c in new_defs
-            if isinstance(c, dict) and c.get("name")
+            str(c.get("name")).lower() for c in new_defs if isinstance(c, dict) and c.get("name")
         }
         table.column_defs = new_defs
         if old_cols and (old_cols - new_cols):

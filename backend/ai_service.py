@@ -1164,7 +1164,9 @@ def build_schema_prompt_context(
         lines.append("- (No custom tables registered in this workspace catalog yet)")
 
     if ontology_sections:
-        lines.append("\n### Certified Catalog Ontology (TOON — Prefer Certified Tables, Metrics & Verified Joins)")
+        lines.append(
+            "\n### Certified Catalog Ontology (TOON — Prefer Certified Tables, Metrics & Verified Joins)"
+        )
         lines.append(
             "IMPORTANT: Follow certified `metrics` (including `required_filters`), avoid `deprecated` tables "
             "(use `use_instead`), use exact profiled `values` in WHERE filters, and pre-aggregate the N-side "

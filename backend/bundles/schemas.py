@@ -316,9 +316,7 @@ class OntologyBundleResource(BaseModel):
     tables: list[dict[str, Any]] = Field(
         default_factory=list, alias="table_semantics", description="Table semantic annotations"
     )
-    terms: list[dict[str, Any]] = Field(
-        default_factory=list, description="Glossary business terms"
-    )
+    terms: list[dict[str, Any]] = Field(default_factory=list, description="Glossary business terms")
     relationships: list[dict[str, Any]] = Field(
         default_factory=list, description="Verified table join relationships"
     )

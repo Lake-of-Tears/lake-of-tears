@@ -23,8 +23,8 @@ from models import (
     SemanticTerm,
     SemanticTermMapping,
 )
-from sqlglot import exp
 from sqlalchemy.orm import Session
+from sqlglot import exp
 
 from . import ossie
 from .schemas import (
@@ -95,9 +95,7 @@ def validate_read_only_sql_expression(sql_expression: str) -> str:
 
     for node in parsed.walk():
         if isinstance(node, _FORBIDDEN_SQL_NODES):
-            raise ValueError(
-                f"sql_expression must be read-only (disallowed {type(node).__name__})"
-            )
+            raise ValueError(f"sql_expression must be read-only (disallowed {type(node).__name__})")
     return expr_str
 
 
@@ -379,11 +377,7 @@ def upsert_table_semantics(
     user_id: uuid.UUID | None = None,
     managed_by: str = "ui",
 ) -> dict[str, Any]:
-    sem = (
-        db.query(CatalogTableSemantics)
-        .filter(CatalogTableSemantics.table_id == table.id)
-        .first()
-    )
+    sem = db.query(CatalogTableSemantics).filter(CatalogTableSemantics.table_id == table.id).first()
     if sem is not None:
         _assert_can_mutate_certified(sem.certification_status, is_owner, "table semantics")
     if payload.certify is not None and not is_owner:
@@ -526,9 +520,7 @@ def _sync_term_mappings(
 
     seen: set[tuple[uuid.UUID, str | None]] = set()
     for m in mappings_in:
-        tbl = resolve_catalog_table(
-            db, catalog, table_id=m.table_id, table_ref=m.table, index=idx
-        )
+        tbl = resolve_catalog_table(db, catalog, table_id=m.table_id, table_ref=m.table, index=idx)
         if tbl is None:
             warnings.append(f"Term '{term.slug}': target table '{m.table or m.table_id}' not found")
             continue
@@ -662,7 +654,9 @@ def _normalize_join_keys(keys: list[Any]) -> list[dict[str, Any]]:
                 }
             )
     if not out:
-        raise ValueError("join_keys must contain at least one {left_column, right_column} or {expression}")
+        raise ValueError(
+            "join_keys must contain at least one {left_column, right_column} or {expression}"
+        )
     return out
 
 
@@ -683,9 +677,7 @@ def create_relationship(
     if left_tbl is None:
         raise ValueError(f"Left table '{payload.left_table or payload.left_table_id}' not found")
     if right_tbl is None:
-        raise ValueError(
-            f"Right table '{payload.right_table or payload.right_table_id}' not found"
-        )
+        raise ValueError(f"Right table '{payload.right_table or payload.right_table_id}' not found")
     join_keys = _normalize_join_keys(payload.join_keys)
 
     rel = SemanticRelationship(
@@ -896,9 +888,7 @@ def set_certification(
             .first()
         )
         sem = (
-            db.query(CatalogTableSemantics)
-            .filter(CatalogTableSemantics.id == item_id)
-            .first()
+            db.query(CatalogTableSemantics).filter(CatalogTableSemantics.id == item_id).first()
             if tbl is None
             else db.query(CatalogTableSemantics)
             .filter(CatalogTableSemantics.table_id == tbl.id)
@@ -1137,7 +1127,9 @@ def search_ontology(
 ) -> list[OntologySearchResult]:
     """Hybrid metadata-embedding + synonym/substring search across terms, metrics, and tables."""
     q = (query or "").strip()
-    allowed_kinds = {k.strip().lower().rstrip("s") for k in (kinds or ["term", "metric", "table"]) if k.strip()}
+    allowed_kinds = {
+        k.strip().lower().rstrip("s") for k in (kinds or ["term", "metric", "table"]) if k.strip()
+    }
     if not allowed_kinds:
         allowed_kinds = {"term", "metric", "table"}
 
@@ -1154,8 +1146,14 @@ def search_ontology(
                 t.slug,
                 t.description or "",
             )
-            emb_score = cosine_similarity(query_vec, t.embedding) if (query_vec and t.embedding) else 0.0
-            score = max(lex, emb_score) if not query_vec else (0.55 * emb_score + 0.45 * lex if emb_score > 0 else lex)
+            emb_score = (
+                cosine_similarity(query_vec, t.embedding) if (query_vec and t.embedding) else 0.0
+            )
+            score = (
+                max(lex, emb_score)
+                if not query_vec
+                else (0.55 * emb_score + 0.45 * lex if emb_score > 0 else lex)
+            )
             if not q or score > 0.05:
                 ser = serialize_term(t)
                 # Attach distinct_values for mapped non-PII columns
@@ -1199,8 +1197,14 @@ def search_ontology(
                 m.description or "",
                 m.sql_expression or "",
             )
-            emb_score = cosine_similarity(query_vec, m.embedding) if (query_vec and m.embedding) else 0.0
-            score = max(lex, emb_score) if not query_vec else (0.55 * emb_score + 0.45 * lex if emb_score > 0 else lex)
+            emb_score = (
+                cosine_similarity(query_vec, m.embedding) if (query_vec and m.embedding) else 0.0
+            )
+            score = (
+                max(lex, emb_score)
+                if not query_vec
+                else (0.55 * emb_score + 0.45 * lex if emb_score > 0 else lex)
+            )
             if not q or score > 0.05:
                 results.append(
                     OntologySearchResult(
@@ -1300,9 +1304,7 @@ def find_join_path(
         }
 
     rels = (
-        db.query(SemanticRelationship)
-        .filter(SemanticRelationship.catalog_id == catalog.id)
-        .all()
+        db.query(SemanticRelationship).filter(SemanticRelationship.catalog_id == catalog.id).all()
     )
     # Sort so BFS prefers certified + data-verified + default relationships first
     rels.sort(
@@ -1318,7 +1320,9 @@ def find_join_path(
         adj.setdefault(rel.left_table_id, []).append((rel.right_table_id, rel, False))
         adj.setdefault(rel.right_table_id, []).append((rel.left_table_id, rel, True))
 
-    def _bfs(start_id: uuid.UUID, goal_id: uuid.UUID) -> list[tuple[SemanticRelationship, bool]] | None:
+    def _bfs(
+        start_id: uuid.UUID, goal_id: uuid.UUID
+    ) -> list[tuple[SemanticRelationship, bool]] | None:
         if start_id == goal_id:
             return []
         queue: deque[tuple[uuid.UUID, list[tuple[SemanticRelationship, bool]]]] = deque(
@@ -1492,9 +1496,7 @@ def import_ontology(
             continue
         seen_table_ids.add(tbl.id)
         sem = (
-            db.query(CatalogTableSemantics)
-            .filter(CatalogTableSemantics.table_id == tbl.id)
-            .first()
+            db.query(CatalogTableSemantics).filter(CatalogTableSemantics.table_id == tbl.id).first()
         )
         if sem is not None and _is_protected_certified(
             sem.certification_status,
@@ -1567,7 +1569,9 @@ def import_ontology(
             summary.columns_upserted += 1
 
     # 2. Terms
-    term_source = "bundle" if managed_by == "bundle" else ("ossie" if fmt in ("ossie", "yaml") else "manual")
+    term_source = (
+        "bundle" if managed_by == "bundle" else ("ossie" if fmt in ("ossie", "yaml") else "manual")
+    )
     for item in parsed.get("terms") or []:
         slug = slugify_name(item.get("slug") or item["name"])
         seen_term_slugs.add(slug)
@@ -1619,9 +1623,7 @@ def import_ontology(
 
     # 3. Relationships
     existing_rels = (
-        db.query(SemanticRelationship)
-        .filter(SemanticRelationship.catalog_id == catalog.id)
-        .all()
+        db.query(SemanticRelationship).filter(SemanticRelationship.catalog_id == catalog.id).all()
     )
     rel_by_sig: dict[tuple[uuid.UUID, uuid.UUID, str], SemanticRelationship] = {}
     for er in existing_rels:
@@ -1744,9 +1746,7 @@ def import_ontology(
 
     # 5. Optional destructive replace for non-protected omitted items
     if replace:
-        for term in (
-            db.query(SemanticTerm).filter(SemanticTerm.catalog_id == catalog.id).all()
-        ):
+        for term in db.query(SemanticTerm).filter(SemanticTerm.catalog_id == catalog.id).all():
             if term.slug not in seen_term_slugs:
                 if _is_protected_certified(
                     term.certification_status,

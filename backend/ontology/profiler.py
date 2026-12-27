@@ -399,11 +399,11 @@ def profile_table(
             null_rate = (
                 1.0
                 if st["all_null_verified"]
-                else (round((sample_count - non_null) / sample_count, 6) if sample_count > 0 else None)
+                else (
+                    round((sample_count - non_null) / sample_count, 6) if sample_count > 0 else None
+                )
             )
-            distinct_ratio = (
-                round(n_distinct / non_null, 6) if non_null > 0 else 0.0
-            )
+            distinct_ratio = round(n_distinct / non_null, 6) if non_null > 0 else 0.0
             is_unique = bool(
                 (non_null >= 10 and distinct_ratio >= 0.95)
                 or (1 <= non_null < 10 and distinct_ratio == 1.0)
@@ -448,7 +448,9 @@ def profile_table(
                         if len(dv_rows) <= max_distinct:
                             distinct_values = sorted(str(r[0]) for r in dv_rows)
                     except Exception as exc:
-                        logger.debug("Distinct values scan skipped for %s.%s: %s", table.slug, c_name, exc)
+                        logger.debug(
+                            "Distinct values scan skipped for %s.%s: %s", table.slug, c_name, exc
+                        )
 
             profiled_cols += 1
             if dry_run:
@@ -470,7 +472,9 @@ def profile_table(
             prof.null_rate = null_rate
             prof.distinct_ratio = distinct_ratio
             prof.is_unique = is_unique
-            prof.distinct_values = None if (is_pii or prof.semantic_role == "pii") else distinct_values
+            prof.distinct_values = (
+                None if (is_pii or prof.semantic_role == "pii") else distinct_values
+            )
             prof.sample_values = None if (is_pii or prof.semantic_role == "pii") else sample_values
             prof.date_format = date_fmt
             prof.profiled_at = now
