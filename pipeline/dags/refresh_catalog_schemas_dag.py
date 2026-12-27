@@ -104,6 +104,20 @@ def refresh_catalog_schemas():
                 ),
                 {"cols": __import__("json").dumps(merged), "drift": drift, "id": str(table_id)},
             )
+            if drift:
+                # Flip dependent certified ontology records to 'stale' without losing text (#625)
+                for stmt in (
+                    "UPDATE catalog_table_semantics SET certification_status = 'stale' "
+                    "WHERE table_id = :id AND certification_status = 'certified'",
+                    "UPDATE semantic_relationships SET certification_status = 'stale' "
+                    "WHERE (left_table_id = :id OR right_table_id = :id) AND certification_status = 'certified'",
+                    "UPDATE semantic_metrics SET certification_status = 'stale' "
+                    "WHERE base_table_id = :id AND certification_status = 'certified'",
+                ):
+                    try:
+                        db.execute(text(stmt), {"id": str(table_id)})
+                    except Exception:
+                        pass
 
         db.commit()
         print(f"Refreshed {len(tables)} catalog tables")

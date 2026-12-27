@@ -305,6 +305,34 @@ class DashboardResource(BaseModel):
     widgets: list[DashboardWidget] = Field(default_factory=list, description="Dashboard widgets")
 
 
+class OntologyBundleResource(BaseModel):
+    """Declarative semantic ontology block inside a Lake Asset Bundle (LAB)."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    catalog: str | None = Field(
+        None, description="Target catalog name/slug (defaults to target.default_catalog)"
+    )
+    tables: list[dict[str, Any]] = Field(
+        default_factory=list, alias="table_semantics", description="Table semantic annotations"
+    )
+    terms: list[dict[str, Any]] = Field(
+        default_factory=list, description="Glossary business terms"
+    )
+    relationships: list[dict[str, Any]] = Field(
+        default_factory=list, description="Verified table join relationships"
+    )
+    metrics: list[dict[str, Any]] = Field(
+        default_factory=list, description="Certified reusable SQL metrics"
+    )
+    replace: bool = Field(
+        False, description="When false (default), merge non-destructively into existing ontology"
+    )
+    force_overwrite_certified: bool = Field(
+        False, description="When false (default), preserve UI-certified definitions"
+    )
+
+
 class ResourceInventory(BaseModel):
     """Container for all declared lakehouse resources in a bundle."""
 
@@ -316,6 +344,9 @@ class ResourceInventory(BaseModel):
     vector_indexes: list[VectorIndexResource] = Field(default_factory=list)
     pipelines: list[PipelineResource] = Field(default_factory=list)
     dashboards: list[DashboardResource] = Field(default_factory=list)
+    ontology: OntologyBundleResource | None = Field(
+        default=None, description="Optional declarative semantic ontology definitions"
+    )
 
 
 class BundleSpec(BaseModel):
@@ -330,6 +361,9 @@ class BundleSpec(BaseModel):
     targets: dict[str, TargetSpec] = Field(default_factory=dict, description="Deployment targets")
     resources: ResourceInventory = Field(
         default_factory=ResourceInventory, description="Bundle resources"
+    )
+    ontology: OntologyBundleResource | None = Field(
+        default=None, description="Optional top-level semantic ontology definitions"
     )
 
 

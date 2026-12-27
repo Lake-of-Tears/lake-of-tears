@@ -102,6 +102,8 @@ from models import (
 )
 from notebooks_router import router as notebooks_router
 from oauth import enabled_providers, get_auth_overview, get_oauth_redirect, handle_oauth_callback
+from ontology.router import internal_router as ontology_internal_router
+from ontology.router import router as ontology_router
 from openai_compat_router import router as openai_compat_router
 from pipelines_router import router as pipelines_router
 
@@ -268,6 +270,11 @@ app.include_router(iceberg_tables_router, prefix="/api", tags=["iceberg-tables"]
 app.include_router(iceberg_tables_router, prefix="/api/v1", tags=["iceberg-tables"])
 app.include_router(
     iceberg_internal_router, prefix="/api/internal/iceberg", tags=["iceberg-internal"]
+)
+app.include_router(ontology_router, prefix="/api/catalogs", tags=["ontology"])
+app.include_router(ontology_router, prefix="/api/v1/catalogs", tags=["ontology"])
+app.include_router(
+    ontology_internal_router, prefix="/api/internal/ontology", tags=["ontology-internal"]
 )
 app.include_router(mcp_router, prefix="/api/v1/mcp", tags=["mcp"])
 
@@ -3199,7 +3206,23 @@ def update_table(
     if req.s3_path_pattern is not None:
         table.s3_path_pattern = req.s3_path_pattern
     if req.column_defs is not None:
-        table.column_defs = [c.model_dump() for c in req.column_defs]
+        old_cols = {
+            str(c.get("name")).lower()
+            for c in (table.column_defs or [])
+            if isinstance(c, dict) and c.get("name")
+        }
+        new_defs = [c.model_dump() for c in req.column_defs]
+        new_cols = {
+            str(c.get("name")).lower()
+            for c in new_defs
+            if isinstance(c, dict) and c.get("name")
+        }
+        table.column_defs = new_defs
+        if old_cols and (old_cols - new_cols):
+            table.schema_drift = True
+            from ontology import service as ontology_service
+
+            ontology_service.mark_table_semantics_stale(db, table)
     if req.vector_index is not None:
         table.vector_index = req.vector_index
     db.commit()

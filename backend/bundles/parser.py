@@ -219,7 +219,13 @@ def normalize_bundle_dict(data: dict[str, Any]) -> dict[str, Any]:
             d_copy["widgets"] = _normalize_widgets(d_copy["widgets"])
         norm_resources["dashboards"].append(d_copy)
 
+    # Preserve optional declarative ontology block (#625)
+    if isinstance(raw_resources.get("ontology"), dict):
+        norm_resources["ontology"] = raw_resources["ontology"]
+
     normalized["resources"] = norm_resources
+    if isinstance(data.get("ontology"), dict):
+        normalized["ontology"] = data["ontology"]
     return normalized
 
 
