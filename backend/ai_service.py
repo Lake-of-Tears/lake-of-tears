@@ -887,20 +887,42 @@ def get_workspace_catalogs_from_db(
             )
         owner_ws = getattr(c, "owner_workspace", None)
         owner_ws_slug = getattr(owner_ws, "slug", None) if owner_ws else None
-        result.append(
-            {
-                "id": str(c.id),
-                "name": c.name,
-                "slug": c.slug,
-                "description": c.description,
-                "is_default": getattr(c, "is_default", False),
-                "owner_workspace_id": str(
-                    getattr(c, "owner_workspace_id", None) or getattr(c, "workspace_id", "")
-                ),
-                "owner_workspace_slug": owner_ws_slug if isinstance(owner_ws_slug, str) else None,
-                "schemas": schemas_list,
-            }
-        )
+        ontology_payload: dict[str, Any] | None = None
+        try:
+            from ontology import service as _ont_service
+
+            payload = _ont_service.build_catalog_ontology_payload(db, c)
+            has_sem = bool(
+                payload.get("terms")
+                or payload.get("relationships")
+                or payload.get("metrics")
+                or any(
+                    t.get("grain")
+                    or t.get("deprecated")
+                    or t.get("business_rules")
+                    or t.get("columns")
+                    for t in (payload.get("tables") or [])
+                )
+            )
+            if has_sem:
+                ontology_payload = payload
+        except Exception:
+            ontology_payload = None
+        cat_dict: dict[str, Any] = {
+            "id": str(c.id),
+            "name": c.name,
+            "slug": c.slug,
+            "description": c.description,
+            "is_default": getattr(c, "is_default", False),
+            "owner_workspace_id": str(
+                getattr(c, "owner_workspace_id", None) or getattr(c, "workspace_id", "")
+            ),
+            "owner_workspace_slug": owner_ws_slug if isinstance(owner_ws_slug, str) else None,
+            "schemas": schemas_list,
+        }
+        if ontology_payload is not None:
+            cat_dict["ontology"] = ontology_payload
+        result.append(cat_dict)
     return result
 
 
@@ -1040,14 +1062,69 @@ def resolve_user_ai_scope(
     }
 
 
-def build_schema_prompt_context(catalogs: list[dict[str, Any]] | None = None) -> str:
-    """Build a comprehensive schema context string for Gemini Text-to-SQL and Query Fixing."""
+def _prune_ontology_for_question(
+    ont: dict[str, Any],
+    question: str,
+    max_tables: int = 20,
+) -> dict[str, Any]:
+    """When a catalog has >25 tables, retain top-K tables/terms/metrics most relevant to `question`."""
+    tables = list(ont.get("tables") or [])
+    if len(tables) <= 25 or not (question or "").strip():
+        return ont
+
+    from ontology.service import _lexical_score
+
+    scored_tables = sorted(
+        tables,
+        key=lambda t: (
+            _lexical_score(
+                question,
+                f"{t.get('schema_slug', '')}.{t.get('table_slug', '')}",
+                t.get("description") or "",
+                t.get("grain") or "",
+                " ".join(t.get("business_rules") or []),
+                " ".join(c.get("column_name", "") for c in (t.get("columns") or [])),
+            )
+            + (0.15 if t.get("certification_status") == "certified" else 0.0)
+            - (0.2 if t.get("deprecated") else 0.0)
+        ),
+        reverse=True,
+    )
+    kept_tables = scored_tables[:max_tables]
+    kept_fq = {f"{t.get('schema_slug', '')}.{t.get('table_slug', '')}" for t in kept_tables}
+    kept_rels = [
+        r
+        for r in (ont.get("relationships") or [])
+        if r.get("left_table") in kept_fq or r.get("right_table") in kept_fq
+    ]
+    return {
+        **ont,
+        "tables": kept_tables,
+        "relationships": kept_rels,
+    }
+
+
+def build_schema_prompt_context(
+    catalogs: list[dict[str, Any]] | None = None,
+    *,
+    question: str | None = None,
+) -> str:
+    """Build a comprehensive schema + certified ontology context string for Text-to-SQL and Genie."""
     lines: list[str] = ["### Workspace Catalog Tables"]
     has_catalog_tables = False
+    ontology_sections: list[str] = []
 
     if catalogs:
+        from ontology import ossie as _ont_ossie
+
         for cat in catalogs:
             cat_slug = cat.get("slug") or cat.get("name") or "default"
+            ont = cat.get("ontology")
+            if isinstance(ont, dict):
+                pruned = _prune_ontology_for_question(ont, question or "")
+                toon_block = _ont_ossie.export_ontology_toon(pruned, max_distinct_values=12)
+                if toon_block.strip():
+                    ontology_sections.append(toon_block)
             for schema in cat.get("schemas") or []:
                 schema_slug = schema.get("slug") or schema.get("name") or "bronze"
                 for table in schema.get("tables") or []:
@@ -1085,6 +1162,18 @@ def build_schema_prompt_context(catalogs: list[dict[str, Any]] | None = None) ->
 
     if not has_catalog_tables:
         lines.append("- (No custom tables registered in this workspace catalog yet)")
+
+    if ontology_sections:
+        lines.append(
+            "\n### Certified Catalog Ontology (TOON — Prefer Certified Tables, Metrics & Verified Joins)"
+        )
+        lines.append(
+            "IMPORTANT: Follow certified `metrics` (including `required_filters`), avoid `deprecated` tables "
+            "(use `use_instead`), use exact profiled `values` in WHERE filters, and pre-aggregate the N-side "
+            "of `1:N` / `M:N` joins in a CTE before summing columns from the 1-side."
+        )
+        for block in ontology_sections:
+            lines.append(f"```toon\n{block}\n```")
 
     lines.append("\n### Built-in DuckDB SQL AI Functions")
     for fn in SQL_AI_FUNCTIONS:
@@ -1226,6 +1315,15 @@ def execute_sql_query(
     ai_state = {"rows_processed": 0, "ai_calls": 0}
     start_ts = time.perf_counter()
     con = None
+    from ontology import guardrails as _ont_guardrails
+
+    schema_index = _ont_guardrails.build_schema_index(catalogs)
+    non_blocking_warnings: list[dict[str, Any]] = []
+    if schema_index.get("tables"):
+        val_info = _ont_guardrails.validate_sql_against_catalog(sql, schema_index)
+        non_blocking_warnings.extend(val_info.get("warnings") or [])
+        non_blocking_warnings.extend(_ont_guardrails.detect_join_fanout(sql, schema_index))
+
     try:
         con = create_duckdb_connection(
             load_vss=False,
@@ -1241,6 +1339,9 @@ def execute_sql_query(
         raw_rows = rel.fetchall()
         rows = [[_serialize_cell(cell) for cell in r] for r in raw_rows]
         elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
+        filter_hints: list[dict[str, Any]] = []
+        if len(rows) == 0 and schema_index.get("tables"):
+            filter_hints = _ont_guardrails.probe_empty_result_filters(sql, schema_index)
         return {
             "ok": True,
             "columns": columns,
@@ -1249,10 +1350,21 @@ def execute_sql_query(
             "execution_ms": elapsed_ms,
             "ai_calls_made": ai_state.get("ai_calls", 0),
             "registered_views": registered_views,
+            "warnings": non_blocking_warnings,
+            "filter_hints": filter_hints,
+            "suggestions": [],
             "error": None,
         }
     except Exception as exc:
         elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
+        err_text = str(exc)
+        suggestions = (
+            _ont_guardrails.suggest_for_duckdb_error(err_text, sql, schema_index)
+            if schema_index.get("tables")
+            else []
+        )
+        if suggestions:
+            err_text = f"{err_text} | Suggestions: {'; '.join(suggestions)}"
         return {
             "ok": False,
             "columns": [],
@@ -1261,7 +1373,10 @@ def execute_sql_query(
             "execution_ms": elapsed_ms,
             "ai_calls_made": ai_state.get("ai_calls", 0),
             "registered_views": [],
-            "error": str(exc),
+            "warnings": non_blocking_warnings,
+            "filter_hints": [],
+            "suggestions": suggestions,
+            "error": err_text,
         }
     finally:
         if con is not None:
@@ -2240,7 +2355,7 @@ def run_genie_chat(
 
     t_schema = time.time()
     _report("schema", "Inspecting workspace catalog schemas...", "running")
-    schema_ctx = build_schema_prompt_context(catalogs)
+    schema_ctx = build_schema_prompt_context(catalogs, question=question)
     table_count = sum(
         len(s.get("tables", [])) for c in (catalogs or []) for s in c.get("schemas", [])
     )
@@ -2255,12 +2370,13 @@ def run_genie_chat(
 
     synth_prompt = (
         "You are the Lake of Tears Genie Data Analyst, an autonomous conversational SQL agent.\n"
-        "Given the workspace catalog schema, conversation history, and the user's question, "
+        "Given the workspace catalog schema, certified ontology, conversation history, and the user's question, "
         "write a single read-only DuckDB SELECT query to answer the question.\n"
         "Rules:\n"
         "1. Only generate read-only SELECT / WITH queries (never DROP/INSERT/UPDATE/DELETE).\n"
         "2. Always include a LIMIT (e.g. LIMIT 50) unless aggregating to a small summary table.\n"
-        "3. You may use DuckDB SQL AI functions (`ai_query`, `ai_summarize`, `ai_classify`, `ai_extract`) when appropriate.\n\n"
+        "3. You may use DuckDB SQL AI functions (`ai_query`, `ai_summarize`, `ai_classify`, `ai_extract`) when appropriate.\n"
+        "4. Prefer certified tables, metrics, required filters, and verified join paths from the ontology.\n\n"
         f"{schema_ctx}\n"
         f"{history_ctx}\n"
         f"User Question: {question}\n\n"
@@ -2290,6 +2406,43 @@ def run_genie_chat(
     if _is_cancelled():
         return _cancelled_res()
 
+    from ontology import guardrails as _ont_guardrails
+
+    schema_index = _ont_guardrails.build_schema_index(catalogs)
+    self_corrected = False
+    initial_error: str | None = None
+    repaired_once = False
+
+    # Pre-execution deterministic guardrails: column/table typos & join-fanout (#628)
+    if schema_index.get("tables"):
+        pre_val = _ont_guardrails.validate_sql_against_catalog(generated_sql, schema_index)
+        pre_fanout = _ont_guardrails.detect_join_fanout(generated_sql, schema_index)
+        pre_reasons: list[str] = []
+        if not pre_val["ok"]:
+            pre_reasons.extend(e["hint"] for e in pre_val["errors"] if e.get("hint"))
+        if pre_fanout:
+            pre_reasons.extend(w["suggestion"] for w in pre_fanout if w.get("suggestion"))
+        if pre_reasons:
+            initial_error = " | ".join(pre_reasons)
+            _report("sql_fix", f"Guardrail repair: {initial_error}", "running")
+            fix_res = fix_sql_query(
+                sql=generated_sql,
+                error_message=initial_error,
+                catalogs=catalogs,
+                model=model,
+                api_key=effective_key,
+            )
+            repaired_once = True
+            if fix_res.get("ok") and fix_res.get("fixed_sql"):
+                generated_sql = fix_res["fixed_sql"]
+                self_corrected = True
+                _report(
+                    "sql_fix",
+                    "Auto-repaired SQL via ontology guardrails",
+                    "done",
+                    sql=generated_sql,
+                )
+
     # Execute generated SQL in DuckDB (read_only=True)
     t_exec = time.time()
     _report("sql_exec", "Executing query against DuckDB...", "running", sql=generated_sql)
@@ -2306,18 +2459,15 @@ def run_genie_chat(
     if _is_cancelled():
         return _cancelled_res()
 
-    self_corrected = False
-    initial_error: str | None = None
-
     # Automatic 1-step self-correction if DuckDB execution failed
     if not exec_res["ok"] and exec_res.get("error"):
-        initial_error = exec_res["error"]
-        _report("sql_exec", f"Execution error: {initial_error}", "error", duration_ms=exec_ms)
+        initial_error = initial_error or exec_res["error"]
+        _report("sql_exec", f"Execution error: {exec_res['error']}", "error", duration_ms=exec_ms)
         t_fix = time.time()
         _report("sql_fix", "Self-correcting SQL query...", "running")
         fix_res = fix_sql_query(
             sql=generated_sql,
-            error_message=initial_error or "",
+            error_message=exec_res["error"] or "",
             catalogs=catalogs,
             model=model,
             api_key=effective_key,
@@ -2353,6 +2503,47 @@ def run_genie_chat(
                 )
         else:
             _report("sql_fix", "Could not generate fix for SQL error", "error")
+    elif (
+        exec_res["ok"]
+        and exec_res.get("row_count", 0) == 0
+        and exec_res.get("filter_hints")
+        and not repaired_once
+    ):
+        # Empty-result filter probe auto-repair (#628)
+        hints_desc = "; ".join(
+            f"Filter {h['table']}.{h['column']}='{h['requested_value']}' matched 0 rows; "
+            f"actual values include {h['available_values'][:10]}"
+            for h in exec_res["filter_hints"]
+        )
+        initial_error = initial_error or hints_desc
+        _report("sql_fix", f"Repairing empty-result filter: {hints_desc}", "running")
+        fix_res = fix_sql_query(
+            sql=generated_sql,
+            error_message=hints_desc,
+            catalogs=catalogs,
+            model=model,
+            api_key=effective_key,
+        )
+        if fix_res.get("ok") and fix_res.get("fixed_sql"):
+            candidate_sql = fix_res["fixed_sql"]
+            retry_res = execute_sql_query(
+                candidate_sql,
+                catalogs=catalogs,
+                read_only=True,
+                api_key=effective_key,
+                workspace_slug=workspace_slug,
+                is_superadmin=is_superadmin,
+            )
+            if retry_res["ok"]:
+                generated_sql = candidate_sql
+                exec_res = retry_res
+                self_corrected = True
+                _report(
+                    "sql_fix",
+                    f"Auto-repaired filter query ({retry_res.get('row_count', 0)} rows)",
+                    "done",
+                    sql=candidate_sql,
+                )
     else:
         _report(
             "sql_exec",
@@ -2448,6 +2639,18 @@ def run_genie_chat(
     _report("insight", "Generating executive summary & insights...", "running")
     try:
         answer = _call_gemini_text(insight_prompt, model=model, api_key=effective_key)
+        # Lightweight post-execution numeric grounding check (#628)
+        if exec_res["ok"] and rows:
+            grounded, mismatches = _ont_guardrails.check_narrative_number_grounding(answer, rows)
+            if not grounded:
+                try:
+                    retry_prompt = (
+                        insight_prompt
+                        + f"\nIMPORTANT: Cite ONLY exact numbers from Sample Rows above (previous draft cited ungrounded numbers: {mismatches})."
+                    )
+                    answer = _call_gemini_text(retry_prompt, model=model, api_key=effective_key)
+                except Exception:
+                    answer = f"Query returned {row_count} row(s). Sample: {json.dumps(sample_rows[:5], default=str)}"
         insight_ms = int((time.time() - t_insight) * 1000)
         _report("insight", "Generated narrative insights", "done", duration_ms=insight_ms)
     except Exception as exc:
@@ -2468,6 +2671,8 @@ def run_genie_chat(
         "chart_config": chart_config,
         "snippets": snippets,
         "tables_used": tables_used,
+        "warnings": exec_res.get("warnings") or [],
+        "filter_hints": exec_res.get("filter_hints") or [],
         "error": None,
     }
 

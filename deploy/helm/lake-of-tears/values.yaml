@@ -408,6 +408,17 @@ backend:
     maxRssMb: ""
     defaultMaxRewriteMb: ""
 
+  # Native Semantic & Ontology Layer defaults (#624, #626)
+  ontology:
+    profilingEnabled: true
+    autoCompileEnabled: false
+    profileMaxConcurrency: 1
+    profileSampleRows: 1000
+    maxDistinctValues: 50
+    profileQueryTimeoutSeconds: 20
+    profileMaxRssMb: ""
+    compileMaxInflight: 3
+
   # Shares fsGroup 50000 with the airflow-home PVC so backend (uid 10001) can
   # write generated pipeline/bundle DAG files into /opt/airflow/dags.
   podSecurityContext:

@@ -179,6 +179,98 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "get_catalog_ontology",
+        "description": (
+            "Return the certified semantic ontology for an authorized catalog: business rules, "
+            "certified SQL metrics, preferred and deprecated tables, and verified join relationships."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "catalog": {
+                    "type": "string",
+                    "description": "Catalog slug or name.",
+                },
+                "format": {
+                    "type": "string",
+                    "enum": ["toon", "json"],
+                    "description": "Output format: 'toon' (compact prompt-ready) or 'json' (default: 'toon').",
+                    "default": "toon",
+                },
+                "workspace_slug": {
+                    "type": "string",
+                    "description": "Optional workspace slug context.",
+                },
+            },
+            "required": ["catalog"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "search_semantic_terms",
+        "description": (
+            "Hybrid metadata-embedding and synonym/substring search across authorized catalog "
+            "glossary terms, certified SQL metrics, and table semantics, returning mapped columns "
+            "and PII-safe profiled distinct_values."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Natural language term, synonym, or metric name to search.",
+                },
+                "catalog": {
+                    "type": "string",
+                    "description": "Optional catalog slug or name filter.",
+                },
+                "kinds": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["term", "metric", "table"]},
+                    "description": "Optional kinds to include (default: ['term', 'metric', 'table']).",
+                },
+                "top_k": {
+                    "type": "integer",
+                    "description": "Maximum number of results to return (1..50, default 10).",
+                    "default": 10,
+                },
+                "workspace_slug": {
+                    "type": "string",
+                    "description": "Optional workspace slug context.",
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_join_paths",
+        "description": (
+            "Compute the shortest verified join path across catalog semantic_relationships "
+            "connecting 2 or more tables, returning ready-to-use JOIN ... ON clauses and cardinality notes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "catalog": {
+                    "type": "string",
+                    "description": "Catalog slug or name.",
+                },
+                "tables": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of 2 or more table names ('schema.table' or 'table').",
+                },
+                "workspace_slug": {
+                    "type": "string",
+                    "description": "Optional workspace slug context.",
+                },
+            },
+            "required": ["catalog", "tables"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -207,14 +299,15 @@ def _jsonrpc_error(
 
 
 def _tool_success(payload: dict[str, Any]) -> dict[str, Any]:
+    encoded = json.dumps(payload, default=str)
     return {
         "content": [
             {
                 "type": "text",
-                "text": json.dumps(payload, default=str),
+                "text": encoded,
             }
         ],
-        "structuredContent": payload,
+        "structuredContent": json.loads(encoded),
         "isError": False,
     }
 
@@ -516,11 +609,30 @@ def _execute_mcp_tool(
             tbl_format = matched_tbl.get("format") or "parquet"
             toon_summary = None
             toon_files = None
+            table_semantics_out: dict[str, Any] = {}
+            linked_metrics_out: list[dict[str, Any]] = []
+            linked_rels_out: list[dict[str, Any]] = []
+            enriched_columns: list[dict[str, Any]] = list(matched_tbl.get("column_defs") or [])
+
             t_slug = matched_tbl.get("slug") or matched_tbl.get("name")
-            if t_slug:
+            tbl_row = None
+            if matched_tbl.get("id"):
                 try:
-                    tbl_row = db.query(CatalogTable).filter(CatalogTable.slug == t_slug).first()
-                    if tbl_row and tbl_row.format == "iceberg" and tbl_row.iceberg:
+                    import uuid as _uuid
+
+                    tbl_row = (
+                        db.query(CatalogTable)
+                        .filter(CatalogTable.id == _uuid.UUID(str(matched_tbl["id"])))
+                        .first()
+                    )
+                except Exception:
+                    tbl_row = None
+            if tbl_row is None and t_slug:
+                tbl_row = db.query(CatalogTable).filter(CatalogTable.slug == t_slug).first()
+
+            if tbl_row is not None:
+                try:
+                    if tbl_row.format == "iceberg" and tbl_row.iceberg:
                         import iceberg_toon
 
                         toon_summary = iceberg_toon.get_table_toon(db, tbl_row, tier=1)
@@ -528,6 +640,78 @@ def _execute_mcp_tool(
                             toon_files = iceberg_toon.get_table_toon(db, tbl_row, tier=2)
                 except Exception as exc:
                     logger.warning("Error fetching TOON for describe_table: %s", exc)
+
+                try:
+                    from models import SemanticMetric, SemanticRelationship
+                    from ontology import service as ont_service
+
+                    sem_ser = ont_service.serialize_table_semantics(db, tbl_row)
+                    table_semantics_out = {
+                        "grain": sem_ser.get("grain"),
+                        "primary_keys": sem_ser.get("primary_keys") or [],
+                        "priority": sem_ser.get("priority", 2),
+                        "deprecated": bool(sem_ser.get("deprecated", False)),
+                        "use_instead": sem_ser.get("use_instead"),
+                        "business_rules": sem_ser.get("business_rules") or [],
+                        "certification_status": sem_ser.get("certification_status", "draft"),
+                    }
+                    prof_by_col = {
+                        c["column_name"].lower(): c for c in (sem_ser.get("columns") or [])
+                    }
+                    merged_cols: list[dict[str, Any]] = []
+                    seen_col_names: set[str] = set()
+                    for cdef in enriched_columns:
+                        if not isinstance(cdef, dict) or not cdef.get("name"):
+                            continue
+                        cname = str(cdef["name"])
+                        seen_col_names.add(cname.lower())
+                        prof = prof_by_col.get(cname.lower())
+                        entry = dict(cdef)
+                        if prof:
+                            if prof.get("description") and not entry.get("description"):
+                                entry["description"] = prof["description"]
+                            entry["unit"] = prof.get("unit")
+                            entry["semantic_role"] = prof.get("semantic_role")
+                            entry["null_rate"] = prof.get("null_rate")
+                            entry["distinct_ratio"] = prof.get("distinct_ratio")
+                            entry["is_unique"] = prof.get("is_unique", False)
+                            if prof.get("semantic_role") != "pii":
+                                entry["distinct_values"] = prof.get("distinct_values")
+                        merged_cols.append(entry)
+                    for ck, prof in prof_by_col.items():
+                        if ck not in seen_col_names:
+                            entry = {
+                                "name": prof["column_name"],
+                                "description": prof.get("description"),
+                                "unit": prof.get("unit"),
+                                "semantic_role": prof.get("semantic_role"),
+                                "null_rate": prof.get("null_rate"),
+                                "distinct_ratio": prof.get("distinct_ratio"),
+                                "is_unique": prof.get("is_unique", False),
+                            }
+                            if prof.get("semantic_role") != "pii":
+                                entry["distinct_values"] = prof.get("distinct_values")
+                            merged_cols.append(entry)
+                    enriched_columns = merged_cols
+
+                    rels = (
+                        db.query(SemanticRelationship)
+                        .filter(
+                            (SemanticRelationship.left_table_id == tbl_row.id)
+                            | (SemanticRelationship.right_table_id == tbl_row.id)
+                        )
+                        .all()
+                    )
+                    linked_rels_out = [ont_service.serialize_relationship(r) for r in rels]
+
+                    metrics = (
+                        db.query(SemanticMetric)
+                        .filter(SemanticMetric.base_table_id == tbl_row.id)
+                        .all()
+                    )
+                    linked_metrics_out = [ont_service.serialize_metric(m) for m in metrics]
+                except Exception as exc:
+                    logger.debug("Ontology enrichment skipped in describe_table: %s", exc)
 
             return _tool_success(
                 {
@@ -539,7 +723,17 @@ def _execute_mcp_tool(
                     "table": matched_tbl.get("slug") or tbl_name,
                     "format": tbl_format,
                     "description": matched_tbl.get("description"),
-                    "columns": matched_tbl.get("column_defs") or [],
+                    "grain": table_semantics_out.get("grain"),
+                    "primary_keys": table_semantics_out.get("primary_keys", []),
+                    "deprecated": table_semantics_out.get("deprecated", False),
+                    "use_instead": table_semantics_out.get("use_instead"),
+                    "business_rules": table_semantics_out.get("business_rules", []),
+                    "certification_status": table_semantics_out.get(
+                        "certification_status", "draft"
+                    ),
+                    "columns": enriched_columns,
+                    "semantic_relationships": linked_rels_out,
+                    "semantic_metrics": linked_metrics_out,
                     "has_vector_index": has_vec,
                     "sample_columns": sample_columns,
                     "sample_rows": sample_rows,
@@ -608,6 +802,8 @@ def _execute_mcp_tool(
                     "row_count": len(rows),
                     "total_row_count": exec_res.get("row_count", len(rows)),
                     "execution_ms": exec_res.get("execution_ms", 0.0),
+                    "warnings": exec_res.get("warnings", []),
+                    "filter_hints": exec_res.get("filter_hints", []),
                 }
             )
 
@@ -651,8 +847,122 @@ def _execute_mcp_tool(
                     "row_count": genie_res.get("row_count", 0),
                     "snippets": genie_res.get("snippets", []),
                     "tables_used": genie_res.get("tables_used", []),
+                    "warnings": genie_res.get("warnings", []),
+                    "filter_hints": genie_res.get("filter_hints", []),
                 }
             )
+
+        if tool_name == "get_catalog_ontology":
+            cat_name = str(arguments.get("catalog") or "").strip()
+            if not cat_name:
+                return _tool_error("catalog is required.", status_code=400)
+            fmt = str(arguments.get("format") or "toon").strip().lower()
+            ws_slug = (arguments.get("workspace_slug") or "").strip() or None
+            scope = ai_service.resolve_user_ai_scope(
+                db=db,
+                user=current_user,
+                workspace_slug=ws_slug,
+                catalog_filter=cat_name,
+            )
+            if not scope["catalogs"]:
+                return _tool_error(f"Catalog '{cat_name}' not found.", status_code=404)
+            from models import Catalog
+            from ontology import ossie as ont_ossie
+            from ontology import service as ont_service
+
+            cat_id = scope["catalogs"][0]["id"]
+            import uuid as _uuid
+
+            cat_row = db.query(Catalog).filter(Catalog.id == _uuid.UUID(str(cat_id))).first()
+            if cat_row is None:
+                return _tool_error(f"Catalog '{cat_name}' not found.", status_code=404)
+            payload = ont_service.build_catalog_ontology_payload(db, cat_row)
+            if fmt == "toon":
+                return _tool_success(
+                    {
+                        "ok": True,
+                        "catalog": cat_row.slug,
+                        "format": "toon",
+                        "toon": ont_ossie.export_ontology_toon(payload),
+                    }
+                )
+            return _tool_success(
+                {"ok": True, "catalog": cat_row.slug, "format": "json", "ontology": payload}
+            )
+
+        if tool_name == "search_semantic_terms":
+            query_str = str(arguments.get("query") or "").strip()
+            if not query_str:
+                return _tool_error("query is required.", status_code=400)
+            cat_filter = (arguments.get("catalog") or "").strip() or None
+            ws_slug = (arguments.get("workspace_slug") or "").strip() or None
+            kinds = arguments.get("kinds")
+            top_k = max(1, min(int(arguments.get("top_k") or 10), 50))
+
+            scope = ai_service.resolve_user_ai_scope(
+                db=db,
+                user=current_user,
+                workspace_slug=ws_slug,
+                catalog_filter=cat_filter,
+            )
+            import uuid as _uuid
+
+            from models import Catalog
+            from ontology import service as ont_service
+
+            all_hits: list[dict[str, Any]] = []
+            for c_dict in scope["catalogs"]:
+                cat_row = (
+                    db.query(Catalog).filter(Catalog.id == _uuid.UUID(str(c_dict["id"]))).first()
+                )
+                if cat_row is None:
+                    continue
+                hits = ont_service.search_ontology(db, cat_row, query_str, kinds=kinds, top_k=top_k)
+                for h in hits:
+                    item = h.model_dump()
+                    item["catalog"] = cat_row.slug
+                    all_hits.append(item)
+
+            all_hits.sort(key=lambda x: x["score"], reverse=True)
+            return _tool_success(
+                {
+                    "ok": True,
+                    "query": query_str,
+                    "results": all_hits[:top_k],
+                    "count": min(len(all_hits), top_k),
+                }
+            )
+
+        if tool_name == "get_join_paths":
+            cat_name = str(arguments.get("catalog") or "").strip()
+            tables_arg = arguments.get("tables") or []
+            if not cat_name or not isinstance(tables_arg, list) or len(tables_arg) < 2:
+                return _tool_error("catalog and at least 2 tables are required.", status_code=400)
+            ws_slug = (arguments.get("workspace_slug") or "").strip() or None
+            scope = ai_service.resolve_user_ai_scope(
+                db=db,
+                user=current_user,
+                workspace_slug=ws_slug,
+                catalog_filter=cat_name,
+            )
+            if not scope["catalogs"]:
+                return _tool_error(f"Catalog '{cat_name}' not found.", status_code=404)
+            import uuid as _uuid
+
+            from models import Catalog
+            from ontology import service as ont_service
+
+            cat_row = (
+                db.query(Catalog)
+                .filter(Catalog.id == _uuid.UUID(str(scope["catalogs"][0]["id"])))
+                .first()
+            )
+            if cat_row is None:
+                return _tool_error(f"Catalog '{cat_name}' not found.", status_code=404)
+            path_res = ont_service.find_join_path(
+                db, cat_row, [str(t) for t in tables_arg if str(t).strip()]
+            )
+            return _tool_success({"catalog": cat_row.slug, **path_res})
 
         return _tool_error(f"Unknown MCP tool: '{tool_name}'", status_code=404)
     except HTTPException as exc:

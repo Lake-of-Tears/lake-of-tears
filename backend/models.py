@@ -8,8 +8,10 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -324,6 +326,18 @@ class Catalog(Base):
         back_populates="catalog", cascade="all, delete-orphan"
     )
     owner_workspace: Mapped["Workspace"] = relationship(foreign_keys=[owner_workspace_id])
+    ontology_settings: Mapped["CatalogOntologySettings | None"] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan", uselist=False
+    )
+    semantic_terms: Mapped[list["SemanticTerm"]] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan"
+    )
+    semantic_relationships: Mapped[list["SemanticRelationship"]] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan"
+    )
+    semantic_metrics: Mapped[list["SemanticMetric"]] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan"
+    )
 
 
 class CatalogSchema(Base):
@@ -375,6 +389,12 @@ class CatalogTable(Base):
     schema: Mapped["CatalogSchema"] = relationship(back_populates="tables")
     iceberg: Mapped["IcebergTable | None"] = relationship(
         back_populates="table", cascade="all, delete-orphan", uselist=False, lazy="selectin"
+    )
+    semantics: Mapped["CatalogTableSemantics | None"] = relationship(
+        back_populates="table", cascade="all, delete-orphan", uselist=False
+    )
+    column_profiles: Mapped[list["CatalogColumnProfile"]] = relationship(
+        back_populates="table", cascade="all, delete-orphan"
     )
 
     @property
@@ -808,3 +828,284 @@ class WorkspaceBundle(Base):
 
     workspace: Mapped["Workspace"] = relationship(back_populates="bundles")
     deployer: Mapped["User | None"] = relationship(foreign_keys=[deployed_by])
+
+
+# ── Semantic & Ontology Layer (#624) ─────────────────────────────────────────
+
+
+class CatalogOntologySettings(Base):
+    """Per-catalog settings for deterministic profiling, PII rules, and opt-in auto-compilation."""
+
+    __tablename__ = "catalog_ontology_settings"
+
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalogs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    profiling_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    auto_compile_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pii_column_patterns: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    last_profiled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_compiled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    catalog: Mapped["Catalog"] = relationship(back_populates="ontology_settings")
+
+
+class CatalogTableSemantics(Base):
+    """1:1 semantic metadata extension for CatalogTable (grain, keys, rules, certification)."""
+
+    __tablename__ = "catalog_table_semantics"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    table_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalog_tables.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    grain: Mapped[str | None] = mapped_column(Text, nullable=True)
+    primary_keys: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
+    deprecated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    use_instead: Mapped[str | None] = mapped_column(Text, nullable=True)
+    business_rules: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    example_queries: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    managed_by: Mapped[str] = mapped_column(String(16), nullable=False, default="ui")
+    certification_status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    certified_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    certified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    profiled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    table: Mapped["CatalogTable"] = relationship(back_populates="semantics")
+    certifier: Mapped["User | None"] = relationship(foreign_keys=[certified_by])
+
+
+class CatalogColumnProfile(Base):
+    """Deterministic statistical profile + semantic annotations per table column."""
+
+    __tablename__ = "catalog_column_profiles"
+    __table_args__ = (
+        UniqueConstraint("table_id", "column_name", name="uq_catalog_column_profile"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    table_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalog_tables.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    column_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 'dimension' | 'metric' | 'date' | 'key' | 'pii' | 'text'
+    semantic_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    null_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    distinct_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_unique: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    distinct_values: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
+    sample_values: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
+    date_format: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    certified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    profiled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    table: Mapped["CatalogTable"] = relationship(back_populates="column_profiles")
+
+
+class SemanticTerm(Base):
+    """Catalog-scoped business glossary term with synonyms and metadata-only embedding."""
+
+    __tablename__ = "semantic_terms"
+    __table_args__ = (UniqueConstraint("catalog_id", "slug", name="uq_semantic_term_catalog_slug"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalogs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    slug: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    synonyms: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    # 'manual' | 'bundle' | 'auto' | 'ossie'
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")
+    # 'ui' | 'bundle' | 'auto'
+    managed_by: Mapped[str] = mapped_column(String(16), nullable=False, default="ui")
+    # 'draft' | 'certified' | 'stale'
+    certification_status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    certified_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    certified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(JSONB, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    catalog: Mapped["Catalog"] = relationship(back_populates="semantic_terms")
+    certifier: Mapped["User | None"] = relationship(foreign_keys=[certified_by])
+    mappings: Mapped[list["SemanticTermMapping"]] = relationship(
+        back_populates="term", cascade="all, delete-orphan"
+    )
+
+
+class SemanticTermMapping(Base):
+    """Links a business glossary term to a specific catalog table or column."""
+
+    __tablename__ = "semantic_term_mappings"
+    __table_args__ = (
+        UniqueConstraint("term_id", "table_id", "column_name", name="uq_semantic_term_mapping"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    term_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("semantic_terms.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    table_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalog_tables.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    column_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    term: Mapped["SemanticTerm"] = relationship(back_populates="mappings")
+    table: Mapped["CatalogTable"] = relationship(foreign_keys=[table_id])
+
+
+class SemanticRelationship(Base):
+    """Catalog-scoped verified or drafted join relationship between two tables."""
+
+    __tablename__ = "semantic_relationships"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalogs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    left_table_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalog_tables.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    right_table_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalog_tables.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    join_keys: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    # '1:1' | '1:N' | 'N:1' | 'M:N'
+    cardinality: Mapped[str] = mapped_column(String(8), nullable=False, default="N:1")
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verified_by_data: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    managed_by: Mapped[str] = mapped_column(String(16), nullable=False, default="ui")
+    certification_status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    certified_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    certified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    catalog: Mapped["Catalog"] = relationship(back_populates="semantic_relationships")
+    left_table: Mapped["CatalogTable"] = relationship(foreign_keys=[left_table_id])
+    right_table: Mapped["CatalogTable"] = relationship(foreign_keys=[right_table_id])
+    certifier: Mapped["User | None"] = relationship(foreign_keys=[certified_by])
+
+
+class SemanticMetric(Base):
+    """Certified reusable SQL business metric (Apache Ossie SQL Attribute)."""
+
+    __tablename__ = "semantic_metrics"
+    __table_args__ = (
+        UniqueConstraint("catalog_id", "slug", name="uq_semantic_metric_catalog_slug"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalogs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    slug: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    base_table_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("catalog_tables.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    sql_expression: Mapped[str] = mapped_column(Text, nullable=False)
+    required_filters: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    unit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    example_sql: Mapped[str | None] = mapped_column(Text, nullable=True)
+    managed_by: Mapped[str] = mapped_column(String(16), nullable=False, default="ui")
+    certification_status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    certified_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    certified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(JSONB, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    catalog: Mapped["Catalog"] = relationship(back_populates="semantic_metrics")
+    base_table: Mapped["CatalogTable | None"] = relationship(foreign_keys=[base_table_id])
+    certifier: Mapped["User | None"] = relationship(foreign_keys=[certified_by])

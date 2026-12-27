@@ -1466,6 +1466,57 @@ class BundleDeployer:
                     db.flush()
                 resources_map["dashboards"].append(str(dash.id))
 
+            # 7b. Sync optional declarative Semantic Ontology block (#625)
+            ontology_block = bundle_spec.ontology or bundle_spec.resources.ontology
+            if ontology_block is not None:
+                active_target_spec = bundle_spec.targets.get(target)
+                target_cat_name = (
+                    ontology_block.catalog
+                    or (active_target_spec.default_catalog if active_target_spec else None)
+                    or (next(iter(catalog_lookup.keys()), None))
+                )
+                target_cat = (
+                    catalog_lookup.get(target_cat_name.lower()) if target_cat_name else None
+                )
+                if target_cat is None and target_cat_name:
+                    target_cat = (
+                        db.query(Catalog)
+                        .filter(
+                            Catalog.owner_workspace_id == workspace.id,
+                            (func.lower(Catalog.slug) == target_cat_name.lower())
+                            | (func.lower(Catalog.name) == target_cat_name.lower()),
+                        )
+                        .first()
+                    )
+                if target_cat is None and catalog_lookup:
+                    target_cat = next(iter(catalog_lookup.values()))
+                if target_cat is not None:
+                    try:
+                        from ontology import service as _ontology_service
+                    except ImportError:
+                        from backend.ontology import service as _ontology_service
+
+                    ont_doc = {
+                        "catalog": target_cat.slug,
+                        "tables": list(ontology_block.tables or []),
+                        "terms": list(ontology_block.terms or []),
+                        "relationships": list(ontology_block.relationships or []),
+                        "metrics": list(ontology_block.metrics or []),
+                    }
+                    ont_summary = _ontology_service.import_ontology(
+                        db,
+                        target_cat,
+                        ont_doc,
+                        fmt="json",
+                        managed_by="bundle",
+                        replace=bool(ontology_block.replace),
+                        force_overwrite_certified=bool(ontology_block.force_overwrite_certified),
+                        user_id=user.id,
+                        commit=False,
+                    )
+                    if ont_summary.imported_ids:
+                        resources_map["ontology"] = list(ont_summary.imported_ids)
+
             # 8. Prune pipelines and dashboards removed from the manifest since the last deploy
             previous_map = previous_resources_map or {}
             for old_dag in previous_map.get("pipelines", []):

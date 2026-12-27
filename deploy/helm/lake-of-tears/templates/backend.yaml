@@ -236,6 +236,25 @@ spec:
             - name: ICEBERG_MAINTENANCE_DEFAULT_MAX_REWRITE_MB
               value: {{ $icMaxRewrite | quote }}
             {{- end }}
+            - name: ONTOLOGY_PROFILING_ENABLED
+              value: {{ if hasKey (dig "ontology" dict .Values.backend) "profilingEnabled" }}{{ (dig "ontology" "profilingEnabled" true .Values.backend) | quote }}{{ else }}"true"{{ end }}
+            - name: ONTOLOGY_AUTO_COMPILE_ENABLED
+              value: {{ if hasKey (dig "ontology" dict .Values.backend) "autoCompileEnabled" }}{{ (dig "ontology" "autoCompileEnabled" false .Values.backend) | quote }}{{ else }}"false"{{ end }}
+            - name: ONTOLOGY_PROFILE_MAX_CONCURRENCY
+              value: {{ (dig "ontology" "profileMaxConcurrency" 1 .Values.backend) | quote }}
+            - name: ONTOLOGY_PROFILE_SAMPLE_ROWS
+              value: {{ (dig "ontology" "profileSampleRows" 1000 .Values.backend) | quote }}
+            - name: ONTOLOGY_MAX_DISTINCT_VALUES
+              value: {{ (dig "ontology" "maxDistinctValues" 50 .Values.backend) | quote }}
+            - name: ONTOLOGY_PROFILE_QUERY_TIMEOUT_S
+              value: {{ (dig "ontology" "profileQueryTimeoutSeconds" 20 .Values.backend) | quote }}
+            {{- $ontMaxRss := dig "ontology" "profileMaxRssMb" "" .Values.backend }}
+            {{- if ne (toString $ontMaxRss) "" }}
+            - name: ONTOLOGY_PROFILE_MAX_RSS_MB
+              value: {{ $ontMaxRss | quote }}
+            {{- end }}
+            - name: ONTOLOGY_COMPILE_MAX_INFLIGHT
+              value: {{ (dig "ontology" "compileMaxInflight" 3 .Values.backend) | quote }}
           livenessProbe:
             httpGet:
               path: /api/health

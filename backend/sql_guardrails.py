@@ -605,3 +605,14 @@ def validate_statement_guardrails(
                 return False, write_err
 
     return True, None
+
+
+# Re-export deterministic ontology SQL guardrails (#628)
+from ontology.guardrails import (  # noqa: E402, F401
+    build_schema_index,
+    check_narrative_number_grounding,
+    detect_join_fanout,
+    probe_empty_result_filters,
+    suggest_for_duckdb_error,
+    validate_sql_against_catalog,
+)
